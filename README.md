@@ -1,58 +1,90 @@
 # Gesturely
 
-**Gesturely** is a software-first American Sign Language (ASL) translation prototype, with a Kenyan Sign Language (KSL) pack and custom-sign mode planned, designed for eye-level communication between Deaf children, parents, and friends.
+An American Sign Language (ASL) translation prototype that runs in the browser, for eye-level
+conversation between Deaf children, parents and friends. A Kenyan Sign Language (KSL) pack is
+planned with fluent KSL signers; the app does not recognize KSL today.
 
-## Features
+**Status:** tracking, recording, Teach a Sign, sentence building, speech and replies work. No
+recognition model has been trained yet, so the app shows "Model weights not loaded" instead of
+guessing letters. Accuracy figures appear only once `ml/` has produced real ones.
 
-- **21-Point Hand Tracking (`lib/handTracking.ts`)**: Browser-based MediaPipe `HandLandmarker` (`float16`, `VIDEO` mode, up to 2 hands) with real-time skeleton rendering.
-- **Scale & Position Normalization (`lib/normalizeLandmarks.ts`)**: Translates landmarks to wrist origin (`landmark[0]`) and divides by Euclidean palm length (`landmark[0] -> landmark[9]`), after correcting x and z for the frame's aspect ratio, producing **63 floats per hand** in fixed `[Right, Left]` slots (`126` total). `glove12` is `null` unless real glove hardware is connected. The settings live in `config/landmark-config.json` and are shared with `ml/normalize.py`; run `python3 ml/parity_test.py` after changing either normalizer.
-- **Graceful WebSocket & Demo Simulation (`lib/wsClient.ts`)**: Connects to `NEXT_PUBLIC_WS_URL` when available and otherwise predicts locally (with a 10-frame stability gate). Simulated frames appear only in Demo mode and are tagged `source: "demo-synthetic"`.
-- **Bidirectional Communication**: Includes Sign-to-Speech (`speechSynthesis`) and a Speech-to-Sign reply demo (`SpeechRecognition` + text fallback).
+## Run it
 
-## Routes
+```bash
+npm install
+npm run dev
+```
 
-| Route | Purpose |
+Open http://localhost:3000. Nothing needs to be configured; `.env.example` lists the optional online services.
+
+## Pages
+
+| Page | What it does |
 | --- | --- |
-| `/` | Landing & 3-layer architecture overview (Software Core, Parent AR Glasses, Child Motion Glove + Fashion Wristband) and route directory. |
-| `/live` | Mobile rear-camera translator (`640×480 @ 30 FPS`, Wake Lock API, skeleton canvas, word buffer, `Space` / `Clear` / `Speak`, Live/Demo toggle, Speech-to-Sign reply). |
-| `/demo-hub` | Judge QR station generating a scannable `QRCodeSVG` to `/live?session=judge-demo`, copyable URL, mode status, and 3-step guide. |
-| `/simulate-glasses` | Glasses POV simulator with eyewear vignette, `translate3d` hand-anchored `/hud` pill, Camera vs Motion Glove Fusion panel (5 flex bars + Three.js 3D wrist orientation), and 45° Optical Combiner Mode (`#000000` + `scaleX(-1)`). |
-| `/system-flow` | Interactive 5-node pipeline X-ray (`@xyflow/react`) tracing Capture → Normalization → Cloud ML & PostgreSQL → 10-Frame Stability Gate → Dual Output. |
-| `/record` | Alphabet Dataset Studio (`A–Z`), Spacebar 3-second countdown, 50-frame normalized burst capture, skeleton animation replay, and JSON export with raw landmarks, frame size, handedness, `source` (`mediapipe-live` or `demo-synthetic`), `hasGlove`, `language` and `dialect`. Demo captures are labeled and named `DEMO`. |
-| `/workspace` | Split-screen telemetry workbench with live webcam/FPS on the left and 63-float vector readout, Top-3 probability bars, word builder, and Speech-to-Sign reply on the right. |
+| `/live` | Letters or whole signs to text and speech, and typed or spoken replies shown in sign |
+| `/record` | Record consented signing as landmarks, or teach the app your own sign |
+| `/workspace` | Live measurements: speed, coordinates, model output, commit states |
+| `/system-flow` | What each step is doing now |
+| `/simulate-glasses` | A concept view of captions in glasses. No glasses or glove hardware exists |
+| `/demo-hub` | QR code for opening the app on a phone |
 
-## Running Locally
+Demo mode plays a cartoon hand spelling HELLO. It is labelled as a simulation everywhere and never mixes with live results.
 
-1. **Install dependencies**:
-   ```bash
-   npm install
-   ```
+## How it works
 
-2. **Configure environment variables** (optional—leave blank for Demo/Simulation mode):
-   ```bash
-   cp .env.example .env.local
-   ```
-   Edit `.env.local`:
-   - `NEXT_PUBLIC_WS_URL`: WebSocket inference endpoint (e.g., `wss://api.example.com/ws/infer`)
-   - `NEXT_PUBLIC_API_URL`: REST API base URL for dataset uploads (e.g., `https://api.example.com`)
+1. **Track.** `workers/landmarker.worker.ts` runs MediaPipe off the main thread: hands only for letters, hands, body and face for signs. If the GPU fails, a new worker continues on the CPU.
+2. **Normalize.** `lib/normalizeLandmarks.ts` and `ml/normalize.py` do the same math and are tested against each other. Settings live in `config/landmark-config.json`; run `node scripts/build-landmark-config.mjs` after changing a keypoint subset.
+3. **Recognize.** `lib/onnxPredictor.ts` runs a trained model with ONNX Runtime Web. `lib/fewShot.ts` matches signs you taught, which are marked experimental.
+4. **Commit.** `lib/commitStateMachine.ts` types a letter once it is held, including double letters. `lib/segmenter.ts` splits signs at pauses.
+5. **Speak and reply.** `lib/translate.ts` builds the sentence, `lib/tts.ts` speaks it, and `components/SignReply.tsx` plays recorded signs, spelling anything it has no recording of.
 
-3. **Start the development server**:
-   ```bash
-   npm run dev
-   ```
-   Open [http://localhost:3000](http://localhost:3000) in your browser.
+## Privacy
 
-4. **Production build check**:
-   ```bash
-   npm run build
-   npm run lint
-   ```
+- Video never leaves the browser and is never saved. Recordings are landmark points, kept in the browser until you export them. They still show how a person moves, so treat them as personal data.
+- **Polish online** is optional and off until pressed. It sends only common sign names to Gemini's free tier, which Google may use to improve its products. Spelled words, taught signs and health words are replaced with placeholders first, and the server refuses anything else.
+- The optional cloud voice speaks only sentences made of common signs. Anything with a spelled word, taught sign or health word uses the device voice.
+- Browser voice input may send audio to a cloud service. Typing does not.
 
-## Deploying to Vercel (HTTPS for Mobile QR Testing)
+## Train a model
 
-Mobile browsers require **HTTPS** to access the rear camera (`navigator.mediaDevices.getUserMedia`). Deploying to Vercel provides automatic HTTPS so `/demo-hub` QR scans open `/live?session=judge-demo` directly on phones:
+Training runs on Kaggle's free GPU. You need a Kaggle account with a verified phone number, its API key set up, and the rules of [asl-signs](https://www.kaggle.com/competitions/asl-signs) and [asl-fingerspelling](https://www.kaggle.com/competitions/asl-fingerspelling) accepted. The commands use [uv](https://docs.astral.sh/uv/) because the Kaggle CLI needs Python 3.11 or newer.
 
-1. Push this repository to GitHub/GitLab/Bitbucket, or install the Vercel CLI (`npm i -g vercel`).
-2. Run `vercel` in the project root (or import the repository in the Vercel dashboard).
-3. Optionally set `NEXT_PUBLIC_WS_URL` and `NEXT_PUBLIC_API_URL` in **Project Settings → Environment Variables**.
-4. Open `/demo-hub` on your laptop using the deployed `https://...vercel.app` URL and scan the QR code with a phone.
+```bash
+python3 ml/kaggle/build_notebook.py --user YOUR_KAGGLE_USERNAME
+uvx kaggle kernels push -p ml/kaggle
+# when it has finished:
+uvx kaggle kernels output YOUR_KAGGLE_USERNAME/gesturely-train -p ml/runs/kaggle && unzip -o ml/runs/kaggle/gesturely-models.zip
+```
+
+This fills `public/models/` and `config/metrics.json`. Git ignores the models, so upload them with `scripts/upload_assets_r2.md` before deploying. A letter model is under 2 MB and may instead be added on purpose with `git add -f`.
+
+To check the pipeline without data: `pip install -r ml/requirements.txt`, then `python3 ml/smoke_test.py`. Read `docs/EVALUATION.md` before quoting any result.
+
+## Add reference signs
+
+Replies play only real recordings. Record signs in `/record`, export them, have a fluent signer check them, then publish the ones whose signers agreed to that:
+
+```bash
+node scripts/build-lexicon.mjs --publish-consent recordings.json
+```
+
+## Checks
+
+```bash
+npm run typecheck
+npm run lint
+npm test
+npm run parity
+npm run build
+```
+
+## Data and licenses
+
+| Source | License | Use |
+| --- | --- | --- |
+| Kaggle asl-signs, asl-fingerspelling | CC BY 4.0 | Training. Credit Google and the Deaf Professional Arts Network |
+| e-kitabu Kenyan fingerspelling | CC BY-NC-SA 4.0 | Research only, never in a product |
+| Maseno KSL pose dataset | CC BY 4.0 | Not used: 33 body points and no hands |
+| MediaPipe, ONNX Runtime Web, Kokoro | Apache-2.0, MIT, Apache-2.0 | Run in the browser |
+
+WLASL and ASL Citizen are not used, because their terms do not allow commercial claims. Vercel's Hobby plan is for non-commercial use.
