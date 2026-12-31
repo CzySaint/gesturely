@@ -29,6 +29,8 @@ OPSET = 17
 MAX_ABS_DIFF = 1e-4
 # INT8 is used only if validation accuracy drops by no more than this
 MAX_INT8_DROP = 0.005
+# On unseen signers a model must beat the plain linear classifier by this much to be installed
+MIN_GAIN = 0.03
 
 
 def export(model, shape: tuple, path: Path) -> None:
@@ -84,6 +86,10 @@ def main(argv=None) -> None:
     if not real and args.root.resolve() == ROOT:
         raise SystemExit("This is a synthetic smoke-test model. It must not be installed in the app.")
 
+    gain = evaluation["macroF1"] - evaluation["baseline"]["macroF1"]
+    if real and gain < MIN_GAIN:
+        raise SystemExit(f"Not exported: macro-F1 on unseen signers is only {gain:+.3f} from the linear baseline.")
+
     frames = frames_for(args.stage)
     shape = (1, frames, run["keypoints"], 3)
     fp32 = folder / "model.fp32.onnx"
@@ -131,7 +137,10 @@ def main(argv=None) -> None:
         "precision": chosen, "onnxMaxAbsDiff": worst, "versions": versions, "labelSource": meta["labelSource"],
         "evaluation": {k: evaluation[k] for k in (
             "samples", "signers", "top1", "top3", "macroF1", "worstClass", "worstClassF1", "signerSpread",
-            "byActiveHand", "calibrationError", "thresholdReachedTarget", "acceptedShare", "acceptedPrecision")},
+            "byActiveHand", "baseline", "calibrationError", "thresholdReachedTarget", "acceptedShare", "acceptedPrecision")},
+        "limits": (["Letter labels were found by a machine. Confirm accuracy on isolated /record letters from signers who were not in training.",
+                    "J and Z need movement and are left out."] if args.stage == "letters" else
+                   ["Isolated signs only, not continuous signing."]) + ["Not yet reviewed by a fluent signer."],
         "benchmarkMachine": f"{platform.system()} {platform.machine()}, 1 thread",
     }
     models, artifacts = args.root / "public" / "models", args.root / "ml" / "artifacts"
@@ -148,7 +157,8 @@ def main(argv=None) -> None:
         path = args.root / "config" / "metrics.json"
         metrics = json.loads(path.read_text())
         metrics["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        metrics[args.stage] = {"modelVersion": version, "labelSource": meta["labelSource"], **card["evaluation"],
+        metrics[args.stage] = {"modelVersion": version, "labelSource": meta["labelSource"], "classes": len(run["labels"]),
+                               **card["evaluation"],
                                "onnxBytes": versions[chosen]["bytes"], "cpuMs": versions[chosen]["cpuMs"],
                                "benchmarkMachine": card["benchmarkMachine"]}
         path.write_text(json.dumps(metrics, indent=2) + "\n")

@@ -4,7 +4,8 @@
 
 The Kaggle "asl-fingerspelling" data (CC BY 4.0) says which phrase was spelled, not when
 each letter happened. This trains a small CTC reader on whole phrases, then uses it to line
-each known phrase up with its frames and keeps the clearest frame of every letter.
+each known phrase up with its frames. Around each letter it keeps the frame where the hand
+moves least, because letters are held and transitions are not.
 
 The labels are therefore machine-made. Accuracy measured on them is partly agreement with
 this aligner, so the final check must use /record letters from signers who were not in training.
@@ -23,16 +24,30 @@ from common import NO_SIGN
 from data_prep import estimate_aspect, pack
 from normalize import CHANNELS, LANDMARKS, mirror_hand, normalize_hand
 
+# Frames either side of the reader's own frames in which to look for the hold
+HOLD_WINDOW = 4
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 BLANK = 0
 
 
-def read_phrases(root: Path, limit: int, max_frames: int, use_z: bool) -> list[dict]:
-    """The active hand of each phrase as normalized right-hand frames."""
+def choose_phrases(table, limit: int):
+    """Phrases spread evenly over signers, taken from as few of the huge files as possible."""
+    table = table.sample(frac=1, random_state=0)
+    share = -(-limit // table["participant_id"].nunique())
+    files = table["path"].drop_duplicates().tolist()
+    chosen = table.assign(order=table["path"].map({p: i for i, p in enumerate(files)})).sort_values("order", kind="stable")
+    return chosen.groupby("participant_id").head(share)
+
+
+def read_phrases(root: Path, limit: int, max_frames: int) -> list[dict]:
+    """The active hand of each phrase as normalized right-hand frames, without and with depth.
+
+    Only the 126 hand columns of 1,630 are read, one file at a time, to fit in memory.
+    """
     import pandas as pd
     import pyarrow.parquet as pq
 
-    table = pd.read_csv(root / "train.csv")
+    table = choose_phrases(pd.read_csv(root / "train.csv"), limit)
     columns = {side: [f"{axis}_{side}_hand_{i}" for i in range(LANDMARKS) for axis in "xyz"] for side in ("left", "right")}
     clips = []
     for path, group in table.groupby("path", sort=True):
@@ -57,15 +72,27 @@ def read_phrases(root: Path, limit: int, max_frames: int, use_z: bool) -> list[d
                 clips.append({"raw": hands[side][seen[side]], "side": side, "phrase": phrase,
                               "signer": f"kaggle-{row.participant_id}"})
         print(f"{len(clips)} phrases read", flush=True)
-        if len(clips) >= limit:
-            break
     for signer in {c["signer"] for c in clips}:
         own = [c for c in clips if c["signer"] == signer]
         aspect = estimate_aspect(np.concatenate([c["raw"] for c in own])[:20000])
         for clip in own:
-            vectors = normalize_hand(clip.pop("raw"), aspect, 1.0, use_z)
-            clip["x"] = pack(mirror_hand(vectors) if clip["side"] == "left" else vectors, max_frames)
+            raw = clip.pop("raw")
+            for key, use_z in (("x", False), ("xz", True)):
+                vectors = normalize_hand(raw, aspect, 1.0, use_z)
+                frames, clip["length"] = pack(mirror_hand(vectors) if clip["side"] == "left" else vectors, max_frames)
+                clip[key] = frames.astype(np.float16)
     return clips
+
+
+def hold_frame(speed: np.ndarray, own: np.ndarray, before: int, after: int) -> int | None:
+    """The stillest frame near a letter, or None if the hand never settles there.
+
+    `before` and `after` are the frames of the neighbouring letters, which are never crossed.
+    """
+    first = max(own[0] - HOLD_WINDOW, (before + own[0] + 1) // 2)
+    last = min(own[-1] + HOLD_WINDOW, (own[-1] + after) // 2)
+    best = first + int(speed[first:last + 1].argmin())
+    return best if speed[best] <= np.median(speed) else None
 
 
 class Reader(nn.Module):
@@ -124,10 +151,9 @@ def main(argv=None) -> None:
     parser.add_argument("--epochs", type=int, default=25)
     parser.add_argument("--max-frames", type=int, default=384)
     parser.add_argument("--min-confidence", type=float, default=0.6)
-    parser.add_argument("--use-z", action="store_true")
     args = parser.parse_args(argv)
 
-    clips = read_phrases(args.kaggle_dir, args.limit, args.max_frames, args.use_z)
+    clips = read_phrases(args.kaggle_dir, args.limit, args.max_frames)
     alphabet = sorted({c for clip in clips for c in clip["phrase"]})
     code = {c: i + 1 for i, c in enumerate(alphabet)}
     signers = sorted({c["signer"] for c in clips})
@@ -143,7 +169,7 @@ def main(argv=None) -> None:
     optimizer = torch.optim.AdamW(model.parameters(), 2e-3, weight_decay=0.01)
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, 2e-3, total_steps=max(2, args.epochs * steps))
     loss_fn = nn.CTCLoss(blank=BLANK, zero_infinity=True)
-    tensor = lambda group: torch.as_tensor(np.stack([c["x"][0] for c in group]), dtype=torch.float32, device=where)
+    tensor = lambda group: torch.as_tensor(np.stack([c["x"] for c in group]), dtype=torch.float32, device=where)
 
     def read(group):
         model.eval()
@@ -158,8 +184,8 @@ def main(argv=None) -> None:
         for start in range(0, len(train), batch):
             part = [train[i] for i in order[start:start + batch]]
             out = model(tensor(part)).transpose(0, 1).float()
-            targets = torch.tensor([code[c] for clip in part for c in clip["phrase"]])
-            loss = loss_fn(out.cpu(), targets, torch.tensor([c["x"][1] for c in part]), torch.tensor([len(c["phrase"]) for c in part]))
+            targets = torch.tensor([code[c] for clip in part for c in clip["phrase"]], device=where)
+            loss = loss_fn(out, targets, torch.tensor([c["length"] for c in part]), torch.tensor([len(c["phrase"]) for c in part]))
             optimizer.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -170,33 +196,43 @@ def main(argv=None) -> None:
 
     errors = total = 0
     for clip, log_probs in read(check):
-        best = log_probs[: clip["x"][1]].argmax(axis=1)
+        best = log_probs[: clip["length"]].argmax(axis=1)
         text = "".join(alphabet[s - 1] for s, p in zip(best, np.concatenate([[BLANK], best])) if s != BLANK and s != p)
         errors, total = errors + edit_distance(text, clip["phrase"]), total + len(clip["phrase"])
 
-    rows = []
+    rows, dropped = [], 0
     for clip, log_probs in read(clips):
-        frames, length = clip["x"]
+        frames, depth, length = clip["x"], clip["xz"], clip["length"]
         try:
             path = viterbi(log_probs[:length], [code[c] for c in clip["phrase"]])
         except ValueError:
             continue
         hand = clip["side"].capitalize()
+        moved = np.linalg.norm(np.diff(frames[:length].astype(np.float32).reshape(length, LANDMARKS, CHANNELS), axis=0), axis=2).mean(axis=1)
+        # A frame is as fast as the quicker of its two neighbouring steps.
+        speed = np.maximum(np.concatenate([moved, [0]]), np.concatenate([[0], moved]))
         for position, letter in enumerate(clip["phrase"]):
             own = np.flatnonzero(path == position)
             chance = np.exp(log_probs[own, code[letter]])
-            if letter in LETTERS and chance.max() >= args.min_confidence:
-                rows.append((frames[own[chance.argmax()]], letter, clip["signer"], hand))
+            if letter not in LETTERS or chance.max() < args.min_confidence:
+                continue
+            earlier, later = np.flatnonzero((path >= 0) & (path < position)), np.flatnonzero(path > position)
+            best = hold_frame(speed, own, earlier[-1] if len(earlier) else 0, later[0] if len(later) else length - 1)
+            if best is None:
+                dropped += 1
+            else:
+                rows.append((frames[best], depth[best], letter, clip["signer"], hand))
         # One in-between frame per phrase teaches the model when nothing is being spelled.
         blanks = np.flatnonzero((path == -1) & (np.exp(log_probs[:length, BLANK]) > 0.95))
         if len(blanks):
-            rows.append((frames[blanks[len(blanks) // 2]], NO_SIGN, clip["signer"], hand))
+            fastest = blanks[speed[blanks].argmax()]
+            rows.append((frames[fastest], depth[fastest], NO_SIGN, clip["signer"], hand))
     if not rows:
         raise SystemExit("No letter passed the confidence limit. Train longer or lower --min-confidence.")
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    x, label, signer, hand = (np.array(column) for column in zip(*rows))
-    np.savez_compressed(args.out, x=x.astype(np.float16), label=label, signer=signer, hand=hand)
-    print(json.dumps({"phrases": len(clips), "lettersFound": len(rows),
+    x, xz, label, signer, hand = (np.array(column) for column in zip(*rows))
+    np.savez_compressed(args.out, x=x, xz=xz, label=label, signer=signer, hand=hand)
+    print(json.dumps({"phrases": len(clips), "lettersFound": len(rows), "droppedWithoutHold": dropped,
                       "characterErrorRateOnUnseenSigners": round(errors / max(total, 1), 4)}, indent=2))
 
 

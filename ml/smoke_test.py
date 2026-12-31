@@ -22,6 +22,7 @@ import data_prep
 import evaluate
 import export_onnx
 import finetune_ksl
+import preflight
 import search
 from augment import AugmentConfig, augment, mirror, mirror_order, sample_frames
 from common import ROOT, load_dataset, split_signers
@@ -75,20 +76,21 @@ def fake_asl_signs(root: Path) -> None:
 
 
 def fake_fingerspelling(root: Path) -> None:
-    columns = [f"{axis}_{side}_hand_{i}" for side in ("left", "right") for i in range(21) for axis in "xyz"]
+    columns = [f"{axis}_{kind}_{i}" for kind, n in GROUPS.items() for i in range(n) for axis in "xyz"]
     rows, parts = [], []
     for sequence in range(40):
         phrase = "".join(rng.choice(list("abcdeij 12"), 6))
         frames = 60
         table = pd.DataFrame(np.nan, index=pd.Index([sequence] * frames, name="sequence_id"), columns=columns, dtype="float32")
         side = "left" if sequence % 4 == 0 else "right"
-        table[[c for c in columns if f"_{side}_" in c]] = rigid_hands(frames, 0.75).reshape(frames, -1)
+        table[[c for c in columns if f"_{side}_hand_" in c]] = rigid_hands(frames, 0.75).reshape(frames, -1)
         parts.append(table)
         rows.append({"path": "train_landmarks/1.parquet", "file_id": 1, "sequence_id": sequence,
                      "participant_id": sequence % SIGNERS, "phrase": phrase})
     (root / "train_landmarks").mkdir(parents=True)
     pd.concat(parts).to_parquet(root / "train_landmarks" / "1.parquet")
     pd.DataFrame(rows).to_csv(root / "train.csv", index=False)
+    (root / "character_to_prediction_index.json").write_text(json.dumps({c: i for i, c in enumerate(" 0123456789abcdefghijklmnopqrstuvwxyz")}))
 
 
 def check_pieces() -> None:
@@ -119,6 +121,9 @@ def check_pieces() -> None:
     log_probs = np.log(np.full((4, 3), 0.05))
     log_probs[[0, 1, 2, 3], [1, 0, 1, 2]] = np.log(0.9)
     assert align_letters.viterbi(log_probs, [1, 1, 2]).tolist() == [0, -1, 1, 2]
+    speed = np.array([9, 9, 1, 9, 9, 9, 1, 1, 1, 1.0])
+    assert align_letters.hold_frame(speed, np.array([4]), 0, 7) == 2, "should find the hold beside the letter"
+    assert align_letters.hold_frame(speed, np.array([5]), 4, 6) is None, "should not borrow the next letter's hold"
     assert align_letters.edit_distance("kitten", "sitting") == 3
 
 
@@ -153,25 +158,32 @@ def main() -> None:
         (app / "config" / "metrics.json").write_text(before[0].decode())
         log = tmp / "experiments.jsonl"
 
-        step("Words: data preparation")
+        step("Preflight on files shaped like Kaggle's")
         fake_asl_signs(tmp / "asl-signs")
+        fake_fingerspelling(tmp / "asl-fingerspelling")
+        preflight.main(["--signs", str(tmp / "asl-signs"), "--spelling", str(tmp / "asl-fingerspelling")])
+
+        step("Words: data preparation")
         files = []
         for subset, z in (("holistic83", "--no-use-z"), ("holistic130", "--use-z")):
             files.append(tmp / f"words-{subset}.npz")
-            data_prep.main(["words", "--smoke-test", "--kaggle-dir", str(tmp / "asl-signs"), "--subset", subset, z, "--out", str(files[-1])])
+            data_prep.main(["words", "--smoke-test", "--kaggle-dir", str(tmp / "asl-signs"), "--subset", subset, z,
+                            "--cache", str(tmp / "clips"), "--out", str(files[-1])])
         data = load_dataset(files[0])
         pool, test = split_signers(data)
         assert not set(data.signer[pool]) & set(data.signer[test]), "a test signer is also in training"
 
         step("Letters: alignment and data preparation")
-        fake_fingerspelling(tmp / "asl-fingerspelling")
         align_letters.main(["--kaggle-dir", str(tmp / "asl-fingerspelling"), "--out", str(tmp / "aligned.npz"),
                             "--epochs", "1", "--min-confidence", "0", "--max-frames", "64"])
-        letters = tmp / "letters.npz"
-        data_prep.main(["letters", "--smoke-test", "--alignments", str(tmp / "aligned.npz"), "--out", str(letters)])
-        assert not {"J", "Z"} & set(load_dataset(letters).labels)
+        letters = [tmp / "letters.npz", tmp / "letters-z.npz"]
+        for file, z in zip(letters, ("--no-use-z", "--use-z")):
+            data_prep.main(["letters", "--smoke-test", "--alignments", str(tmp / "aligned.npz"), z, "--out", str(file)])
+            assert not {"J", "Z"} & set(load_dataset(file).labels)
+        depth = [np.abs(load_dataset(file).x[..., 2]).sum() for file in letters]
+        assert depth[0] == 0, "letters without depth still carry depth"
 
-        for stage, inputs in (("letters", [letters]), ("words", files)):
+        for stage, inputs in (("letters", letters), ("words", files)):
             step(f"{stage}: one-epoch search, evaluation and export")
             run = tmp / "runs" / stage
             search.main([stage, "--data", *map(str, inputs), "--epochs", "1", "--folds", "2", "--finalists", "1",

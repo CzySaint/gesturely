@@ -24,6 +24,8 @@ from normalize import CONFIG, LANDMARKS, check_take, normalize_frame, normalize_
 LEGACY = CONFIG["stageB"]["sourceLayouts"]["legacy543"]
 # Column names of the four landmark groups in the Kaggle files
 KAGGLE_TYPES = {"face": "face", "left_hand": "leftHand", "pose": "pose", "right_hand": "rightHand"}
+# Every landmark that any subset uses. Clips are read once with these and sliced per subset.
+UNION = sorted({i for s in CONFIG["stageB"]["subsets"].values() for i in s["legacy543_to_subset"]})
 # J and Z are drawn in the air, so one still frame cannot show them. They belong to Stage B.
 MOVING_LETTERS = {"J", "Z"}
 ASPECTS = np.exp(np.linspace(np.log(0.4), np.log(2.5), 85))
@@ -35,7 +37,7 @@ def load_prompts(language: str) -> list[dict]:
 
 
 def read_asl_signs(path: Path) -> np.ndarray:
-    """One asl-signs Parquet file -> (T, 543, 3) in the legacy543 order."""
+    """One asl-signs Parquet file -> (T, len(UNION), 3)."""
     import pandas as pd
 
     table = pd.read_parquet(path, columns=["frame", "type", "landmark_index", "x", "y", "z"])
@@ -43,7 +45,21 @@ def read_asl_signs(path: Path) -> np.ndarray:
     offsets = table["type"].map({k: LEGACY[v] for k, v in KAGGLE_TYPES.items()}).to_numpy()
     out = np.full((len(frames), LEGACY["total"], 3), np.nan, np.float32)
     out[frame_index, (offsets + table["landmark_index"].to_numpy()).astype(int)] = table[["x", "y", "z"]].to_numpy()
-    return out
+    return out[:, UNION]
+
+
+def read_signer(root: Path, group, participant, cache: Path | None) -> list[np.ndarray]:
+    """All clips of one signer. Thousands of small files are slow to open, so keep a copy."""
+    file = cache / f"{participant}.npz" if cache else None
+    if file and file.exists():
+        with np.load(file) as f:
+            if list(f["paths"]) == list(group["path"]):
+                return np.split(f["points"], f["ends"][:-1])
+    clips = [read_asl_signs(root / path) for path in group["path"]]
+    if file:
+        cache.mkdir(parents=True, exist_ok=True)
+        np.savez(file, points=np.concatenate(clips), ends=np.cumsum([len(c) for c in clips]), paths=group["path"].to_numpy(str))
+    return clips
 
 
 def hand_present(points: np.ndarray) -> np.ndarray:
@@ -79,7 +95,7 @@ def prepare_words(args) -> Dataset:
     import pandas as pd
 
     subset = args.subset or CONFIG["stageB"]["activeSubset"]
-    index_map = CONFIG["stageB"]["subsets"][subset]["legacy543_to_subset"]
+    index_map = [UNION.index(i) for i in CONFIG["stageB"]["subsets"][subset]["legacy543_to_subset"]]
     rows: list[tuple] = []  # frames, length, label, signer, active hand
 
     def add(raw, label, signer, width, height):
@@ -107,7 +123,7 @@ def prepare_words(args) -> Dataset:
         for participant, group in table.groupby("participant_id"):
             if args.limit_per_signer:
                 group = group.sample(min(len(group), args.limit_per_signer), random_state=0)
-            clips = [read_asl_signs(root / path)[:, index_map] for path in group["path"]]
+            clips = [clip[:, index_map] for clip in read_signer(root, group, participant, args.cache)]
             if args.aspect:
                 aspect = args.aspect
             else:
@@ -138,7 +154,8 @@ def prepare_letters(args) -> Dataset:
     aligned = False
     if args.alignments:
         with np.load(args.alignments) as f:
-            for x, label, signer, hand in zip(f["x"], f["label"], f["signer"], f["hand"]):
+            use_z = CONFIG["useZ"] if args.use_z is None else args.use_z
+            for x, label, signer, hand in zip(f["xz" if use_z else "x"], f["label"], f["signer"], f["hand"]):
                 if str(label) not in MOVING_LETTERS:
                     rows.append((x.reshape(1, LANDMARKS, 3), 1, str(label), str(signer), str(hand)))
         aligned = True
@@ -223,6 +240,7 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--smoke-test", action="store_true", help="mark the output as synthetic")
         if stage == "words":
             p.add_argument("--kaggle-dir")
+            p.add_argument("--cache", type=Path, help="folder that keeps decoded clips between runs")
             p.add_argument("--all-signs", action="store_true", help="all 250 signs, to pretrain an encoder")
             p.add_argument("--aspect", type=float, help="width / height, instead of estimating it")
             p.add_argument("--max-frames", type=int, default=64)

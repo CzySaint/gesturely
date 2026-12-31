@@ -203,7 +203,7 @@ LETTER_MODELS = {
 WORD_MODELS = {
     "conv-bigru": dict(kind="gru"),
     "transformer-3": dict(kind="transformer"),
-    "conv-transformer": dict(kind="conv-transformer", layers=2),
+    "conv-transformer": dict(kind="conv-transformer", layers=3),
     "squeezeformer-lite": dict(kind="squeezeformer", layers=2),
 }
 

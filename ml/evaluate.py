@@ -3,7 +3,8 @@
     python3 ml/evaluate.py words
 
 The temperature and commit threshold are fitted on validation signers. The test signers are
-used only for the reported numbers. Writes ml/runs/<stage>/evaluation.json.
+used only for the reported numbers. Writes evaluation.json, confusion-matrix.json and
+top-confused-pairs.json to ml/runs/<stage>.
 """
 from __future__ import annotations
 
@@ -13,7 +14,12 @@ from pathlib import Path
 
 import numpy as np
 
-from common import RUNS_DIR, load_dataset, score, split_signers
+from sklearn.linear_model import RidgeClassifier
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+from common import RUNS_DIR, Dataset, load_dataset, score, split_signers
+from normalize import resample_indices
 from train import load_run, predict
 
 TARGET_PRECISION = 0.95
@@ -47,6 +53,23 @@ def calibration_error(probabilities, y, bins: int = 10) -> float:
     bucket = np.minimum((confidence * bins).astype(int), bins - 1)
     return float(sum(abs(confidence[bucket == b].mean() - correct[bucket == b].mean()) * (bucket == b).mean()
                      for b in np.unique(bucket)))
+
+
+def baseline(train: Dataset, test: Dataset) -> dict:
+    """A plain linear classifier on 8 frames. A network that cannot beat it is not worth shipping."""
+    def features(data):
+        frames = 1 if data.meta["stage"] == "letters" else 8
+        picked = [x[resample_indices(int(n), frames)].ravel() for x, n in zip(data.x, data.length)]
+        return np.stack(picked).astype(np.float32)
+
+    model = make_pipeline(StandardScaler(), RidgeClassifier(alpha=100.0)).fit(features(train), train.y)
+    values = model.decision_function(features(test))
+    if values.ndim == 1:
+        values = np.stack([-values, values], 1)
+    logits = np.full((len(test), len(train.labels)), -np.inf)
+    logits[:, model.classes_] = values
+    result = score(logits, test.y, test.labels)
+    return {k: result[k] for k in ("top1", "top3", "macroF1")}
 
 
 def main(argv=None) -> None:
@@ -91,10 +114,15 @@ def main(argv=None) -> None:
         "threshold": threshold, "thresholdReachedTarget": reached,
         "acceptedShare": float(accepted.mean()),
         "acceptedPrecision": float((pred == test.y)[accepted].mean()) if accepted.any() else None,
+        "baseline": baseline(pool, test),
         "watchedConfusions": {a: {b: int(matrix[index[a], index[b]]) for b in watched} for a in watched},
         "labels": test.labels, "confusionMatrix": matrix.tolist(),
     }
     (folder / "evaluation.json").write_text(json.dumps(result) + "\n")
+    (folder / "confusion-matrix.json").write_text(
+        json.dumps({"labels": test.labels, "rows": "true sign", "columns": "predicted sign", "matrix": matrix.tolist()}) + "\n")
+    (folder / "top-confused-pairs.json").write_text(json.dumps(
+        [{"true": t, "predicted": p, "count": n} for t, p, n in metrics["confusedPairs"]], indent=2) + "\n")
     print(json.dumps({k: v for k, v in result.items() if k not in ("confusionMatrix", "labels")}, indent=2))
 
 

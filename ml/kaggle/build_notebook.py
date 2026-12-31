@@ -20,7 +20,7 @@ NOTEBOOK = HERE / "train_gesturely.ipynb"
 METADATA = HERE / "kernel-metadata.json"
 SOURCES = [
     *(f"ml/{name}.py" for name in ("normalize", "common", "data_prep", "augment", "models", "train", "search",
-                                   "evaluate", "export_onnx", "finetune_ksl", "align_letters")),
+                                   "evaluate", "export_onnx", "finetune_ksl", "align_letters", "preflight")),
     "config/landmark-config.json", "config/metrics.json", "config/prompts/asl-mvp.json", "config/prompts/ksl-starter.json",
 ]
 
@@ -34,45 +34,69 @@ Use a T4 GPU with internet on. The data is CC BY 4.0: credit Google / the Deaf P
 Every trial is logged to `ml/experiments.jsonl`. Reported accuracy comes only from signers held out of training.
 Built by `ml/kaggle/build_notebook.py`; edit the files in `ml/`, not this notebook."""
 
-SETUP = """import base64, io, json, os, pathlib, subprocess, sys, zipfile
+SETUP = """import base64, io, json, os, pathlib, subprocess, sys, time, zipfile
 
 WORK = pathlib.Path("/kaggle/working/gesturely")
 WORK.mkdir(parents=True, exist_ok=True)
 zipfile.ZipFile(io.BytesIO(base64.b64decode(CODE))).extractall(WORK)
 os.chdir(WORK)
-subprocess.run([sys.executable, "-m", "pip", "install", "-q", "onnx", "onnxruntime"], check=True)
 
-def run(*args):
-    print("$", *args, flush=True)
-    subprocess.run([sys.executable, *map(str, args)], check=True)
+INPUT = pathlib.Path("/kaggle/input")
+for path in sorted([*INPUT.glob("*"), *INPUT.glob("*/*"), *INPUT.glob("competitions/*/*")])[:60]:
+    print(path)
 
 def dataset(name):
-    for root in (pathlib.Path("/kaggle/input") / name, pathlib.Path("/kaggle/input/competitions") / name):
+    for root in (INPUT / name, INPUT / "competitions" / name):
         if (root / "train.csv").exists():
-            return root
-    raise SystemExit(f"{name} is not attached. Accept its rules, then add it as an input.")
+            return str(root)
+    raise SystemExit(f"{name} is not attached. Accept its rules at https://www.kaggle.com/competitions/{name}/rules, then run again.")
+
+SIGNS, SPELLING = dataset("asl-signs"), dataset("asl-fingerspelling")
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "onnx", "onnxruntime"], check=True)
+checked = subprocess.run([sys.executable, "ml/preflight.py", "--signs", SIGNS, "--spelling", SPELLING])
+if checked.returncode:
+    raise SystemExit("Preflight failed. Its message is above.")
 
 import torch
-print("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "none - stop and switch on a T4")"""
+if not torch.cuda.is_available():
+    raise SystemExit("No GPU. Set the accelerator to GPU T4 x2.")
+print(torch.cuda.device_count(), "x", torch.cuda.get_device_name(0))"""
 
-WORDS = """# Signs: compare two keypoint sets, with and without depth
-signs = dataset("asl-signs")
-files = []
-for subset in ("holistic83", "holistic130"):
-    for z in ("--no-use-z", "--use-z"):
-        files.append(f"ml/data/words-{subset}{'' if 'no' in z else '-z'}.npz")
-        run("ml/data_prep.py", "words", "--kaggle-dir", signs, "--subset", subset, z, "--out", files[-1])
-run("ml/search.py", "words", "--data", *files, "--max-minutes", 210)
-run("ml/evaluate.py", "words")
-run("ml/export_onnx.py", "words")"""
+TRAIN = """# Signs train on one GPU while letters train on the other, which halves the quota used
+data = "ml/data"
+words = [f"{data}/words-{subset}{z}.npz" for subset in ("holistic83", "holistic130") for z in ("", "-z")]
+jobs = {
+    "words": [
+        *(["ml/data_prep.py", "words", "--kaggle-dir", SIGNS, "--cache", "/tmp/clips", "--subset", file.split("-")[1].split(".")[0],
+           "--use-z" if file.endswith("-z.npz") else "--no-use-z", "--out", file] for file in words),
+        ["ml/search.py", "words", "--data", *words, "--max-minutes", "150"],
+        ["ml/evaluate.py", "words"], ["ml/export_onnx.py", "words"]],
+    "letters": [
+        ["ml/align_letters.py", "--kaggle-dir", SPELLING, "--out", f"{data}/aligned.npz"],
+        ["ml/data_prep.py", "letters", "--alignments", f"{data}/aligned.npz", "--no-use-z", "--out", f"{data}/letters.npz"],
+        ["ml/data_prep.py", "letters", "--alignments", f"{data}/aligned.npz", "--use-z", "--out", f"{data}/letters-z.npz"],
+        ["ml/search.py", "letters", "--data", f"{data}/letters.npz", f"{data}/letters-z.npz", "--max-minutes", "90"],
+        ["ml/evaluate.py", "letters"], ["ml/export_onnx.py", "letters"]],
+}
 
-LETTERS = """# Letters: find single letters inside spelled phrases, then train on them
-spelling = dataset("asl-fingerspelling")
-run("ml/align_letters.py", "--kaggle-dir", spelling, "--out", "ml/data/aligned.npz")
-run("ml/data_prep.py", "letters", "--alignments", "ml/data/aligned.npz")
-run("ml/search.py", "letters", "--max-minutes", 90)
-run("ml/evaluate.py", "letters")
-run("ml/export_onnx.py", "letters")"""
+import threading
+failed = {}
+def work(name, gpu):
+    gpu = str(gpu % torch.cuda.device_count())
+    for step in jobs[name]:
+        print(f"[{name}] $ {' '.join(step)[:200]}", flush=True)
+        process = subprocess.Popen([sys.executable, "-W", "ignore", *step], env={**os.environ, "CUDA_VISIBLE_DEVICES": gpu},
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for line in process.stdout:
+            print(f"[{name}] {line}", end="", flush=True)
+        if process.wait():
+            failed[name] = step[0]
+            return
+
+threads = [threading.Thread(target=work, args=(name, gpu)) for gpu, name in enumerate(jobs)]
+[t.start() for t in threads]
+[t.join() for t in threads]
+print("failed:", failed or "nothing")"""
 
 PACK = """# Everything the app needs, with paths that match the repository
 keep = [*pathlib.Path("public/models").glob("*"), *pathlib.Path("ml/artifacts").glob("*.json"),
@@ -81,7 +105,11 @@ keep = [*pathlib.Path("public/models").glob("*"), *pathlib.Path("ml/artifacts").
 with zipfile.ZipFile("/kaggle/working/gesturely-models.zip", "w", zipfile.ZIP_DEFLATED) as bundle:
     for path in keep:
         bundle.write(path)
-print(pathlib.Path("config/metrics.json").read_text())"""
+print(pathlib.Path("config/metrics.json").read_text())
+import shutil
+shutil.rmtree("ml/data", ignore_errors=True)  # never publish data derived from the competitions
+if failed:
+    raise SystemExit(f"Stopped early: {failed}")"""
 
 
 def bundle() -> str:
@@ -102,7 +130,7 @@ def notebook() -> str:
     return json.dumps({
         "cells": [
             cell("markdown", INTRO, "intro"), cell("code", f'CODE = "{bundle()}"', "code"), cell("code", SETUP, "setup"),
-            cell("code", WORDS, "words"), cell("code", LETTERS, "letters"), cell("code", PACK, "pack"),
+            cell("code", TRAIN, "train"), cell("code", PACK, "pack"),
         ],
         "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
                      "language_info": {"name": "python"}},
