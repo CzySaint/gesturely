@@ -1,0 +1,9 @@
+# Training only. Kaggle notebooks already include most of these.
+numpy
+pandas
+pyarrow
+scikit-learn
+torch
+onnx
+onnxruntime
+kaggle

@@ -1,0 +1,210 @@
+"""Run the whole training pipeline on random numbers, in a temporary folder.
+
+    python3 ml/smoke_test.py
+
+This proves the code runs: file formats, shapes, gradients, logging, export and the browser
+runtime. The scores it prints mean nothing, and nothing it makes can reach the app.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+
+import align_letters
+import data_prep
+import evaluate
+import export_onnx
+import finetune_ksl
+import search
+from augment import AugmentConfig, augment, mirror, mirror_order, sample_frames
+from common import ROOT, load_dataset, split_signers
+from models import LETTER_MODELS, WORD_MODELS, build_model
+from normalize import CONFIG, resample_indices
+from train import load_run
+
+rng = np.random.default_rng(0)
+GROUPS = {"face": 468, "left_hand": 21, "pose": 33, "right_hand": 21}
+SIGNERS = 5
+
+
+def step(name: str) -> None:
+    print(f"\n== {name} ({time.perf_counter() - STARTED:.0f}s)", flush=True)
+
+
+def rigid_hands(count: int, aspect: float) -> np.ndarray:
+    """One rigid hand at random angles, stored with the frame shape divided out."""
+    shape = rng.normal(size=(21, 3)) * 0.05
+    shape[[0, 5, 9, 17]] = [[0, 0, 0], [-0.03, -0.1, 0], [0, -0.11, 0], [0.04, -0.09, 0]]
+    angle, tilt = rng.uniform(-1.5, 1.5, count), rng.normal(0, 0.15, (count, 2))
+    c, s = np.cos(angle), np.sin(angle)
+    flat = shape[None, :, :2] * (1 - tilt[:, None] ** 2)
+    xy = np.stack([flat[..., 0] * c[:, None] - flat[..., 1] * s[:, None],
+                   flat[..., 0] * s[:, None] + flat[..., 1] * c[:, None]], -1)
+    xy[..., 0] /= aspect
+    return np.concatenate([xy + 0.5, np.zeros((count, 21, 1))], -1)
+
+
+def fake_asl_signs(root: Path) -> None:
+    signs = [p["kaggleLabel"] for p in data_prep.load_prompts("asl") if p.get("kaggleLabel")]
+    rows = []
+    for signer in range(SIGNERS):
+        for i, sign in enumerate(signs):
+            frames, name = int(rng.integers(8, 40)), f"train_landmark_files/{signer}/{i}.parquet"
+            parts = []
+            for kind, count in GROUPS.items():
+                points = rigid_hands(frames, 0.75) if "hand" in kind else 0.5 + rng.normal(size=(frames, count, 3)) * 0.1
+                if kind == "left_hand":
+                    points[:] = np.nan
+                if kind == "right_hand":
+                    points[: frames // 4] = np.nan  # hand not raised yet
+                parts.append(pd.DataFrame({
+                    "frame": np.repeat(np.arange(frames) + 20, count).astype("int16"), "type": kind,
+                    "landmark_index": np.tile(np.arange(count), frames).astype("int16"),
+                    **{axis: points[..., a].ravel() for a, axis in enumerate("xyz")}}))
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            pd.concat(parts).sort_values("frame", kind="stable").to_parquet(root / name)
+            rows.append({"path": name, "participant_id": signer, "sequence_id": signer * 1000 + i, "sign": sign})
+    pd.DataFrame(rows).to_csv(root / "train.csv", index=False)
+
+
+def fake_fingerspelling(root: Path) -> None:
+    columns = [f"{axis}_{side}_hand_{i}" for side in ("left", "right") for i in range(21) for axis in "xyz"]
+    rows, parts = [], []
+    for sequence in range(40):
+        phrase = "".join(rng.choice(list("abcdeij 12"), 6))
+        frames = 60
+        table = pd.DataFrame(np.nan, index=pd.Index([sequence] * frames, name="sequence_id"), columns=columns, dtype="float32")
+        side = "left" if sequence % 4 == 0 else "right"
+        table[[c for c in columns if f"_{side}_" in c]] = rigid_hands(frames, 0.75).reshape(frames, -1)
+        parts.append(table)
+        rows.append({"path": "train_landmarks/1.parquet", "file_id": 1, "sequence_id": sequence,
+                     "participant_id": sequence % SIGNERS, "phrase": phrase})
+    (root / "train_landmarks").mkdir(parents=True)
+    pd.concat(parts).to_parquet(root / "train_landmarks" / "1.parquet")
+    pd.DataFrame(rows).to_csv(root / "train.csv", index=False)
+
+
+def check_pieces() -> None:
+    estimated = data_prep.estimate_aspect(rigid_hands(2000, 0.75))
+    assert abs(estimated - 0.75) < 0.05, f"aspect estimate {estimated}"
+
+    x = torch.randn(3, 50, 83, 3)
+    picked = sample_frames(x, torch.tensor([50, 20, 7]), 32, None)
+    for row, length in enumerate((50, 20, 7)):
+        assert torch.equal(picked[row], x[row, resample_indices(length, 32)]), "resampling differs from the app"
+    assert torch.equal(mirror(mirror(x, "holistic83"), "holistic83"), x)
+    order = mirror_order("holistic83")
+    assert sorted(order) == list(range(83)) and order[:21] == list(range(21, 42))
+    x[:, :, :21] = 0
+    out = augment(x, AugmentConfig(), "holistic83", torch.zeros(3, dtype=torch.bool))
+    assert out.shape == x.shape and torch.isfinite(out).all() and (out[:, :, :21] == 0).all()
+
+    for names, keypoints, frames in ((LETTER_MODELS, 21, 1), (WORD_MODELS, 130, 32)):
+        for name in names:
+            for use_z in (False, True):
+                model = build_model(name, 7, use_z, keypoints, frames)
+                logits, embedding = model(torch.randn(4, frames, keypoints, 3), torch.ones(4, frames))
+                logits.sum().backward()
+                assert logits.shape == (4, 7) and torch.allclose(embedding.norm(dim=1), torch.ones(4))
+                assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters()), name
+
+    # A known path: A, blank, A, B. The repeated letter must be kept apart by the blank.
+    log_probs = np.log(np.full((4, 3), 0.05))
+    log_probs[[0, 1, 2, 3], [1, 0, 1, 2]] = np.log(0.9)
+    assert align_letters.viterbi(log_probs, [1, 1, 2]).tolist() == [0, -1, 1, 2]
+    assert align_letters.edit_distance("kitten", "sitting") == 3
+
+
+def browser_check(stage: str, run: Path, models: Path) -> None:
+    card = json.loads((models / f"{stage}.card.json").read_text())
+    model, _ = load_run(run)
+    frames = torch.randn(1, *card["inputShape"])
+    with torch.no_grad():
+        logits, embedding = model(frames, torch.ones(frames.shape[:2]))
+    reference = models / "reference.json"
+    # INT8 rounds on purpose, so only the full-precision model is compared tightly.
+    reference.write_text(json.dumps({"shape": list(frames.shape), "frames": frames.flatten().tolist(),
+                                     "logits": logits.flatten().tolist(), "embedding": embedding.flatten().tolist(),
+                                     "tolerance": 1e-3}))
+    for path, exact in ((run / "model.fp32.onnx", True), (run / "model.int8.onnx", False)):
+        if not exact:
+            data = json.loads(reference.read_text())
+            reference.write_text(json.dumps({**data, "tolerance": 3.0}))
+        subprocess.run(["node", str(ROOT / "ml" / "check_onnx_web.mjs"), str(path), str(reference)], check=True, cwd=ROOT)
+
+
+def main() -> None:
+    protected = [ROOT / "config" / "metrics.json", *sorted((ROOT / "public" / "models").glob("*"))]
+    before = [p.read_bytes() for p in protected]
+    step("Shapes, gradients, augmentation, aspect estimate, alignment")
+    check_pieces()
+
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder)
+        app = tmp / "app"
+        (app / "config").mkdir(parents=True)
+        (app / "config" / "metrics.json").write_text(before[0].decode())
+        log = tmp / "experiments.jsonl"
+
+        step("Words: data preparation")
+        fake_asl_signs(tmp / "asl-signs")
+        files = []
+        for subset, z in (("holistic83", "--no-use-z"), ("holistic130", "--use-z")):
+            files.append(tmp / f"words-{subset}.npz")
+            data_prep.main(["words", "--smoke-test", "--kaggle-dir", str(tmp / "asl-signs"), "--subset", subset, z, "--out", str(files[-1])])
+        data = load_dataset(files[0])
+        pool, test = split_signers(data)
+        assert not set(data.signer[pool]) & set(data.signer[test]), "a test signer is also in training"
+
+        step("Letters: alignment and data preparation")
+        fake_fingerspelling(tmp / "asl-fingerspelling")
+        align_letters.main(["--kaggle-dir", str(tmp / "asl-fingerspelling"), "--out", str(tmp / "aligned.npz"),
+                            "--epochs", "1", "--min-confidence", "0", "--max-frames", "64"])
+        letters = tmp / "letters.npz"
+        data_prep.main(["letters", "--smoke-test", "--alignments", str(tmp / "aligned.npz"), "--out", str(letters)])
+        assert not {"J", "Z"} & set(load_dataset(letters).labels)
+
+        for stage, inputs in (("letters", [letters]), ("words", files)):
+            step(f"{stage}: one-epoch search, evaluation and export")
+            run = tmp / "runs" / stage
+            search.main([stage, "--data", *map(str, inputs), "--epochs", "1", "--folds", "2", "--finalists", "1",
+                         "--max-minutes", "5", "--log", str(log), "--out", str(run)])
+            evaluate.main([stage, "--run", str(run)])
+            export_onnx.main([stage, "--run", str(run), "--root", str(app)])
+            browser_check(stage, run, app / "public" / "models")
+            try:
+                export_onnx.main([stage, "--run", str(run)])
+            except SystemExit as refusal:
+                assert "synthetic" in str(refusal)
+            else:
+                raise AssertionError("a synthetic model was installed in the app")
+
+        step("KSL fine-tuning")
+        run = tmp / "runs" / "words"
+        source = load_dataset(torch.load(run / "best.pt")["data"])
+        ksl = source.select(np.flatnonzero(source.y < 6))
+        ksl.labels, ksl.meta = ksl.labels[:6], {**ksl.meta, "language": "ksl"}
+        ksl.save(tmp / "ksl.npz")
+        finetune_ksl.main(["--data", str(tmp / "ksl.npz"), "--from-run", str(run), "--out", str(tmp / "runs" / "ksl"), "--epochs", "1"])
+
+        trials = [json.loads(line) for line in log.read_text().splitlines()]
+        needed = {"model", "parameters", "features", "augmentation", "seed", "top1", "top3", "macroF1", "worstClassF1",
+                  "onnxBytes", "cpuMs", "confusedPairs"}
+        assert all(needed <= set(t) for t in trials if t["kind"] != "baseline")
+        assert {t["trainingData"] for t in trials} == {"synthetic-smoke-test"}
+        assert json.loads((app / "config" / "metrics.json").read_text())["words"] is None
+
+    assert before == [p.read_bytes() for p in protected], "the smoke test changed app files"
+    step(f"PASS: {len(trials)} trials logged, app untouched. Scores above are from random data and mean nothing")
+
+
+STARTED = time.perf_counter()
+if __name__ == "__main__":
+    main()
