@@ -1,0 +1,62 @@
+{
+  "schemaVersion": "2.0.0",
+  "normalizerVersion": "wrist-palm-aspect-v2",
+  "language": "asl",
+  "dialect": null,
+  "packId": "asl-fingerspelling-v1",
+  "supportedLanguages": ["asl", "ksl"],
+  "hand": {
+    "model": "mediapipe/hand_landmarker/float16/1",
+    "landmarkCount": 21,
+    "coordsPerLandmark": 3,
+    "wristIndex": 0,
+    "palmIndex": 9,
+    "minPalmLength": 1e-6
+  },
+  "slots": {
+    "order": ["Right", "Left"],
+    "primaryHand": "Right",
+    "mirrorLeftToRight": false
+  },
+  "gloveSlots": 12,
+  "activeLayout": "hands-v1",
+  "layouts": {
+    "hands-v1": {
+      "status": "active",
+      "keypointCount": 42,
+      "segments": [
+        { "name": "rightHand", "start": 0, "count": 21 },
+        { "name": "leftHand", "start": 21, "count": 21 }
+      ]
+    },
+    "holistic-v1": {
+      "status": "planned",
+      "note": "Hands keep the hands-v1 positions, so Stage B only appends. Indices are for @mediapipe/tasks-vision HolisticLandmarker, not legacy Kaggle Holistic. Pose and face normalization is undecided. Confirm indices on real frames before activating.",
+      "keypointCount": 83,
+      "segments": [
+        { "name": "rightHand", "start": 0, "count": 21 },
+        { "name": "leftHand", "start": 21, "count": 21 },
+        {
+          "name": "pose",
+          "start": 42,
+          "count": 13,
+          "sourceIndices": [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24]
+        },
+        {
+          "name": "faceLipsOuter",
+          "start": 55,
+          "count": 20,
+          "sourceIndices": [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185]
+        },
+        {
+          "name": "faceLocationCues",
+          "start": 75,
+          "count": 8,
+          "sourceIndices": [10, 9, 1, 152, 50, 280, 234, 454],
+          "sourceNames": ["forehead", "betweenBrows", "noseTip", "chin", "cheekA", "cheekB", "faceSideA", "faceSideB"]
+        }
+      ]
+    }
+  },
+  "parityMaxAbsDiff": 1e-5
+}
