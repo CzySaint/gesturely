@@ -3,9 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { demoPacket } from "./demoSigns";
 import { clearCanvas, drawFrame } from "./drawing";
+import { logEvent } from "./eventLog";
 import { LandmarkerClient } from "./landmarkerClient";
 import { normalizeFrame } from "./normalizeLandmarks";
 import { EMPTY_TELEMETRY, type StageName, type TrackerPacket, type TrackerTelemetry } from "./tracking";
+import { onVideoFrames } from "./videoFrames";
 
 export type TrackerMode = "live" | "demo";
 
@@ -25,6 +27,8 @@ export interface UseGestureTrackerOptions {
   mirrored?: boolean;
   initialMode?: TrackerMode;
   stage?: StageName;
+  /** Shrink camera frames to this width before tracking. Leave out for full size. */
+  maxWidth?: number;
   onPacket?: (packet: TrackerPacket) => void;
 }
 
@@ -33,6 +37,7 @@ export function useGestureTracker({
   mirrored = false,
   initialMode = "live",
   stage = "letters",
+  maxWidth,
   onPacket,
 }: UseGestureTrackerOptions = {}) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -40,8 +45,8 @@ export function useGestureTracker({
   const streamRef = useRef<MediaStream | null>(null);
   /** Increases on every start or stop, so a slow permission prompt cannot revive a stopped camera */
   const cameraRequestRef = useRef(0);
-  const latest = useRef({ onPacket, mirrored });
-  latest.current = { onPacket, mirrored };
+  const latest = useRef({ onPacket, mirrored, maxWidth });
+  latest.current = { onPacket, mirrored, maxWidth };
 
   const [mode, setMode] = useState<TrackerMode>(initialMode);
   const [cameraActive, setCameraActive] = useState(false);
@@ -79,10 +84,6 @@ export function useGestureTracker({
       setCameraError(null);
       if (!navigator.mediaDevices?.getUserMedia || !video) {
         setCameraError("This browser cannot open the camera. Cameras need HTTPS or localhost.");
-        return false;
-      }
-      if (!("requestVideoFrameCallback" in video)) {
-        setCameraError("This browser is too old for hand tracking. Please update it.");
         return false;
       }
       setCameraStarting(true);
@@ -144,7 +145,6 @@ export function useGestureTracker({
     let cameraFrames = 0;
     let processedInWindow = 0;
     let windowStart = performance.now();
-    let frameCallback = 0;
     /** A camera frame arrived while the tracker was busy */
     let waiting = false;
     setTrackerStatus("loading");
@@ -160,15 +160,17 @@ export function useGestureTracker({
       },
       onRestart: (reason) => {
         stats = { ...stats, delegate: null, restarts: stats.restarts + 1, lastRestartReason: reason };
+        logEvent("tracking", `Tracker restarted: ${reason}`);
         setTrackerStatus("loading");
       },
       onFailed: (reason) => {
         stats = { ...stats, delegate: null, lastRestartReason: reason };
+        logEvent("tracking", `Tracker stopped: ${reason}`);
         setTrackerStatus("failed");
         setCameraError("Hand tracking could not run. No signs are being detected.");
       },
       onFrame: (tracked, detectMs) => {
-        stats = { ...stats, detectMs, processedFrames: stats.processedFrames + 1 };
+        stats = { ...stats, detectMs, inputSize: `${tracked.width}x${tracked.height}`, processedFrames: stats.processedFrames + 1 };
         processedInWindow += 1;
         const frame = { ...tracked, timestampMs: performance.now() };
         const next: TrackerPacket = {
@@ -186,25 +188,27 @@ export function useGestureTracker({
         if (waiting) {
           waiting = false;
           stats = { ...stats, droppedFrames: stats.droppedFrames - 1 };
-          void client.send(video);
+          void client.send(video, latest.current.maxWidth);
         }
       },
     });
 
-    // Fires once per real camera frame. video.currentTime cannot be used for this: on a
-    // camera stream it advances on every read, so repeated frames would look new.
-    const onVideoFrame = () => {
-      frameCallback = video.requestVideoFrameCallback(onVideoFrame);
+    const stopFrames = onVideoFrames(video, () => {
       cameraFrames += 1;
       if (client.idle) {
         waiting = false;
-        void client.send(video);
+        void client.send(video, latest.current.maxWidth);
       } else if (stats.delegate) {
         waiting = true;
         stats = { ...stats, droppedFrames: stats.droppedFrames + 1 };
       }
+    });
+
+    // Phones pause the video when the app goes to the background.
+    const resume = () => {
+      if (!document.hidden && video.paused) void video.play().catch(() => {});
     };
-    frameCallback = video.requestVideoFrameCallback(onVideoFrame);
+    document.addEventListener("visibilitychange", resume);
 
     const timer = window.setInterval(() => {
       const now = performance.now();
@@ -222,7 +226,8 @@ export function useGestureTracker({
 
     return () => {
       window.clearInterval(timer);
-      video.cancelVideoFrameCallback(frameCallback);
+      document.removeEventListener("visibilitychange", resume);
+      stopFrames();
       client.dispose();
     };
   }, [cameraActive, mode, stage]);

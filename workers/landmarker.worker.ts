@@ -11,6 +11,10 @@ import type { WorkerRequest, WorkerResponse } from "../lib/tracking";
 // One worker holds one landmarker. To change mode or delegate, the page terminates the
 // worker and starts another, which is the only reliable way to free MediaPipe's memory.
 
+// MediaPipe prints its notes to console.error. Real errors still go there.
+const { error, info } = console;
+console.error = (...args) => (String(args[0]).startsWith("INFO:") ? info : error).apply(console, args);
+
 type Detect = (bitmap: ImageBitmap, timestampMs: number) => Omit<TrackedFrame, "width" | "height" | "timestampMs">;
 let detect: Detect | null = null;
 
@@ -72,6 +76,11 @@ self.onmessage = async ({ data }: MessageEvent<WorkerRequest>) => {
   if (data.type === "init") {
     try {
       await init(data);
+      // The first picture makes the GPU build its programs, which can take over 10 seconds.
+      // Doing that here keeps "ready" honest and lets a broken GPU fail before it is needed.
+      const blank = await createImageBitmap(new ImageData(640, 480));
+      detect?.(blank, 0);
+      blank.close();
       reply({ type: "ready" });
     } catch (error) {
       reply({ type: "error", phase: "init", message: String(error) });

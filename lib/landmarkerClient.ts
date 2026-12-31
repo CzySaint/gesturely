@@ -8,6 +8,8 @@ const MAX_DETECT_ERRORS = 3;
 const MAX_CPU_RESTARTS = 2;
 /** A frame that takes longer than this means the worker is stuck */
 const FRAME_TIMEOUT_MS = 10_000;
+/** Starting may be slow on old phones, but not this long without any download progress */
+const START_TIMEOUT_MS = 30_000;
 
 export interface LandmarkerCallbacks {
   onReady: (delegate: Delegate) => void;
@@ -47,12 +49,16 @@ export class LandmarkerClient {
     return this.ready && !this.busy;
   }
 
-  async send(video: HTMLVideoElement): Promise<void> {
+  /** `maxWidth` shrinks large frames first, which costs detail but saves upload time. */
+  async send(source: HTMLVideoElement | HTMLCanvasElement, maxWidth?: number): Promise<void> {
     const worker = this.worker;
     if (!worker || !this.idle) return;
     this.busy = true;
     try {
-      const bitmap = await createImageBitmap(video);
+      const width = "videoWidth" in source ? source.videoWidth : source.width;
+      const bitmap = await (maxWidth && width > maxWidth
+        ? createImageBitmap(source, { resizeWidth: maxWidth, resizeQuality: "low" })
+        : createImageBitmap(source));
       if (worker !== this.worker) return bitmap.close();
       // MediaPipe rejects timestamps that do not increase.
       this.lastTimestampMs = Math.max(this.lastTimestampMs + 1, Math.round(performance.now()));
@@ -86,6 +92,7 @@ export class LandmarkerClient {
     worker.onerror = (event) => {
       if (worker === this.worker) this.replace(event.message || "Tracking worker crashed");
     };
+    this.expectStart();
     this.post({
       type: "init",
       stage: this.stage,
@@ -95,10 +102,17 @@ export class LandmarkerClient {
     });
   }
 
+  private expectStart(): void {
+    clearTimeout(this.watchdog);
+    this.watchdog = setTimeout(() => this.replace("Tracking took too long to start"), START_TIMEOUT_MS);
+  }
+
   private handle(message: WorkerResponse): void {
     if (message.type === "progress") {
+      this.expectStart();
       this.callbacks.onProgress(message.loadedBytes, message.totalBytes);
     } else if (message.type === "ready") {
+      clearTimeout(this.watchdog);
       this.ready = true;
       this.callbacks.onReady(this.delegate);
     } else if (message.type === "result") {

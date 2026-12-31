@@ -86,6 +86,20 @@ describe("LandmarkerClient", () => {
     expect(workers).toHaveLength(3);
   });
 
+  it("replaces a worker that never finishes starting, but waits for a slow download", () => {
+    create();
+    for (let i = 0; i < 5; i += 1) {
+      vi.advanceTimersByTime(20_000);
+      last().reply({ type: "progress", loadedBytes: i, totalBytes: 5 });
+    }
+    expect(workers).toHaveLength(1);
+    vi.advanceTimersByTime(31_000);
+    expect([workers.length, delegate()]).toEqual([2, "CPU"]);
+    last().reply({ type: "ready" });
+    vi.advanceTimersByTime(300_000);
+    expect(workers).toHaveLength(2);
+  });
+
   it("gives up after repeated CPU failures instead of looping", () => {
     create();
     for (let i = 0; i < 10; i += 1) last().reply({ type: "error", phase: "init", message: "broken" });

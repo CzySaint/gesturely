@@ -26,6 +26,9 @@ interface Timed {
   frame: { timestampMs: number };
 }
 
+/** A longer silence means the camera or tab was paused, so the two sides are not one sign */
+const MAX_GAP_MS = 1000;
+
 const timeOf = (item: Timed) => item.frame.timestampMs;
 
 /**
@@ -38,6 +41,7 @@ export class SignSegmenter<T extends Timed> {
   private active = false;
   private manual = false;
   private quietSinceMs: number | null = null;
+  private lastMs: number | null = null;
 
   constructor(private readonly config: SegmenterConfig = DEFAULT_SEGMENTER) {}
 
@@ -54,6 +58,7 @@ export class SignSegmenter<T extends Timed> {
     this.active = false;
     this.manual = false;
     this.quietSinceMs = null;
+    this.lastMs = null;
   }
 
   /** Starts a segment that only stop() (or maxMs) ends. */
@@ -73,12 +78,14 @@ export class SignSegmenter<T extends Timed> {
 
   /** Adds a frame. Returns a finished segment when this frame ends one. */
   push(frame: T, handsVisible: boolean, { energy }: Motion): T[] | null {
+    const now = timeOf(frame);
+    if (!this.manual && this.lastMs !== null && now - this.lastMs > MAX_GAP_MS) this.reset();
+    this.lastMs = now;
     if (!this.active) {
       if (!handsVisible || energy < this.config.startEnergy) return null;
       this.active = true;
     }
     if (handsVisible) this.frames.push(frame);
-    const now = timeOf(frame);
     if (now - timeOf(this.frames[0] ?? frame) >= this.config.maxMs) return this.stop();
     if (this.manual) return null;
 

@@ -32,6 +32,8 @@ export interface TrackerTelemetry {
   fps: number | null;
   /** Frames the camera delivered per second */
   cameraFps: number | null;
+  /** Size of the last picture given to the tracker, such as "640x480" */
+  inputSize: string | null;
   /** Time inside MediaPipe for the last frame */
   detectMs: number | null;
   /** Camera frames skipped because the tracker was still busy */
@@ -48,6 +50,7 @@ export const EMPTY_TELEMETRY: TrackerTelemetry = {
   delegate: null,
   fps: null,
   cameraFps: null,
+  inputSize: null,
   detectMs: null,
   droppedFrames: 0,
   processedFrames: 0,
