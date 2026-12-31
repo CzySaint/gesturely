@@ -2,13 +2,23 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { drawHandSkeleton, getHandLandmarker } from "./handTracking";
-import type { GloveTelemetry, LandmarkPoint } from "./normalizeLandmarks";
+import type { GloveTelemetry, HandObservation } from "./normalizeLandmarks";
 import {
   GesturelyWsClient,
   type ConnectionMode,
   type InferencePacket,
   type TransportStatus,
 } from "./wsClient";
+
+/**
+ * demo: scripted frames. idle: live mode, camera off. loading: camera on, model not
+ * ready. tracking: real MediaPipe frames. failed: model or detection broke.
+ * Only "demo" and "tracking" produce frames.
+ */
+export type TrackingState = "demo" | "idle" | "loading" | "tracking" | "failed";
+
+/** Consecutive detectForVideo errors before tracking is reported as failed */
+const MAX_DETECT_ERRORS = 30;
 
 export interface UseGestureTrackerOptions {
   facingMode?: "environment" | "user";
@@ -53,8 +63,20 @@ export function useGestureTracker(options: UseGestureTrackerOptions = {}) {
   const [cameraStarting, setCameraStarting] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [modelReady, setModelReady] = useState(false);
+  const [modelFailed, setModelFailed] = useState(false);
   const [packet, setPacket] = useState<InferencePacket | null>(null);
   const [fps, setFps] = useState(0);
+
+  const trackingState: TrackingState =
+    mode === "demo"
+      ? "demo"
+      : !cameraActive
+        ? "idle"
+        : modelFailed
+          ? "failed"
+          : modelReady
+            ? "tracking"
+            : "loading";
 
   // Initialize WS / Simulation client once
   useEffect(() => {
@@ -110,6 +132,7 @@ export function useGestureTracker(options: UseGestureTrackerOptions = {}) {
 
       setCameraStarting(true);
       setCameraError(null);
+      setModelFailed(false);
       stopCamera();
 
       try {
@@ -137,8 +160,9 @@ export function useGestureTracker(options: UseGestureTrackerOptions = {}) {
           .then(() => setModelReady(true))
           .catch(() => {
             setModelReady(false);
+            setModelFailed(true);
             setCameraError(
-              "MediaPipe model offline/unavailable — camera running with Demo overlay fallback."
+              "Hand tracking model could not load. The camera is on, but no signs are being detected."
             );
           });
 
@@ -160,82 +184,119 @@ export function useGestureTracker(options: UseGestureTrackerOptions = {}) {
   // Clean up camera on unmount
   useEffect(() => stopCamera, [stopCamera]);
 
-  // Real-time detection & simulation loop (~20-30 FPS throttled for smooth UI)
+  // Detection / demo loop (~20-30 FPS throttled for smooth UI)
   useEffect(() => {
+    const producesFrames = trackingState === "demo" || trackingState === "tracking";
+    if (!producesFrames) {
+      // Camera off, loading or failed: show nothing instead of simulating.
+      const canvas = canvasRef.current;
+      canvas?.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+      setFps(0);
+      setPacket(clientRef.current?.createIdlePacket() ?? null);
+      return;
+    }
+
     let rafId = 0;
     let lastProcessMs = 0;
-    let lastVideoTime = -1;
+    let hasNewVideoFrame = false;
+    let videoFrameCallbackId = 0;
+    let detectErrors = 0;
     let frameCounter = 0;
     let fpsWindowStart = performance.now();
     let landmarkerInstance: Awaited<ReturnType<typeof getHandLandmarker>> | null = null;
 
-    if (cameraActive && modelReady) {
+    if (trackingState === "tracking") {
       getHandLandmarker()
         .then((inst) => {
           landmarkerInstance = inst;
         })
-        .catch(() => {
-          landmarkerInstance = null;
-        });
+        .catch(() => setModelFailed(true));
     }
+
+    // video.currentTime cannot detect repeats: on a camera stream it advances on every
+    // read even when no new frame arrived. This callback fires once per real frame.
+    const video = videoRef.current;
+    const onVideoFrame = () => {
+      hasNewVideoFrame = true;
+      videoFrameCallbackId = video?.requestVideoFrameCallback(onVideoFrame) ?? 0;
+    };
+    if (trackingState === "tracking") {
+      videoFrameCallbackId = video?.requestVideoFrameCallback(onVideoFrame) ?? 0;
+    }
+
+    /** Returns null when there is no new frame to report. */
+    const trackVideoFrame = (client: GesturelyWsClient, nowMs: number): InferencePacket | null => {
+      if (!landmarkerInstance || !video || video.readyState < 2 || !video.videoWidth) return null;
+
+      // The camera is often slower than this loop. A repeated video frame is skipped,
+      // not reported as "no hands", so it cannot write zeros or weaken the stability gate.
+      if (!hasNewVideoFrame) return null;
+      hasNewVideoFrame = false;
+
+      const width = video.videoWidth;
+      const height = video.videoHeight;
+      const timestampMs = Date.now();
+      const startedAt = performance.now();
+      let detections: HandObservation[];
+      try {
+        const res = landmarkerInstance.detectForVideo(video, nowMs);
+        detections = res.landmarks.map((hand, i) => ({
+          landmarks: hand.map((pt) => ({ x: pt.x, y: pt.y, z: pt.z })),
+          handedness: res.handedness[i][0].categoryName === "Left" ? "Left" : "Right",
+          score: res.handedness[i][0].score,
+        }));
+        detectErrors = 0;
+      } catch {
+        detectErrors += 1;
+        if (detectErrors >= MAX_DETECT_ERRORS) {
+          setModelFailed(true);
+          setCameraError("Hand tracking stopped working. Restart the camera to try again.");
+        }
+        return null;
+      }
+
+      return client.processTrackedFrame(
+        detections,
+        { width, height, timestampMs },
+        { glove: gloveOverrideRef.current, detectMs: performance.now() - startedAt }
+      );
+    };
 
     const tick = (nowMs: number) => {
       rafId = window.requestAnimationFrame(tick);
 
-      const minIntervalMs = mode === "demo" ? 50 : 33; // 20 FPS demo, up to 30 FPS live
+      const minIntervalMs = trackingState === "demo" ? 50 : 33; // 20 FPS demo, up to 30 FPS live
       if (nowMs - lastProcessMs < minIntervalMs) return;
       lastProcessMs = nowMs;
 
       const client = clientRef.current;
       if (!client) return;
 
-      let detectedHands: LandmarkPoint[][] = [];
-      const video = videoRef.current;
-
-      if (
-        mode === "live" &&
-        cameraActive &&
-        video &&
-        video.readyState >= 2 &&
-        landmarkerInstance
-      ) {
-        if (video.currentTime !== lastVideoTime) {
-          lastVideoTime = video.currentTime;
-          try {
-            const res = landmarkerInstance.detectForVideo(video, nowMs);
-            if (res.landmarks?.length) {
-              detectedHands = res.landmarks.map((hand) =>
-                hand.map((pt) => ({ x: pt.x, y: pt.y, z: pt.z }))
-              );
-            }
-          } catch {
-            // Skip transient frame error
-          }
-        }
-      } else if (!autoDemoLoop && mode === "demo") {
-        return;
+      let nextPacket: InferencePacket | null;
+      if (trackingState === "tracking") {
+        nextPacket = trackVideoFrame(client, nowMs);
+      } else {
+        nextPacket = autoDemoLoop
+          ? client.processDemoFrame({
+              forcedDemoLetter: forcedLetterRef.current,
+              timeSec: nowMs / 1000,
+            })
+          : null;
       }
-
-      const nextPacket = client.processFrame(detectedHands, {
-        useSimulationIfEmpty: mode === "demo" || !cameraActive || !modelReady,
-        forcedDemoLetter: forcedLetterRef.current,
-        gloveOverride: gloveOverrideRef.current,
-        timeSec: nowMs / 1000,
-      });
+      if (!nextPacket) return;
 
       // Draw skeleton onto overlay canvas if mounted
       const canvas = canvasRef.current;
       if (canvas) {
-        const targetW = video && video.videoWidth > 0 ? video.videoWidth : 640;
-        const targetH = video && video.videoHeight > 0 ? video.videoHeight : 480;
-        if (canvas.width !== targetW || canvas.height !== targetH) {
-          canvas.width = targetW;
-          canvas.height = targetH;
+        const { width, height } = nextPacket.normalized;
+        if (canvas.width !== width || canvas.height !== height) {
+          canvas.width = width;
+          canvas.height = height;
         }
         const ctx = canvas.getContext("2d");
         if (ctx) {
           drawHandSkeleton(ctx, nextPacket.hands, canvas.width, canvas.height, {
-            mirrored: mirroredRef.current && mode === "live" && cameraActive,
+            mirrored: mirroredRef.current && trackingState === "tracking",
           });
         }
       }
@@ -253,8 +314,11 @@ export function useGestureTracker(options: UseGestureTrackerOptions = {}) {
     };
 
     rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [autoDemoLoop, cameraActive, mode, modelReady]);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (videoFrameCallbackId) video?.cancelVideoFrameCallback(videoFrameCallbackId);
+    };
+  }, [autoDemoLoop, trackingState]);
 
   const resetGate = useCallback(() => {
     clientRef.current?.resetGate();
@@ -269,6 +333,7 @@ export function useGestureTracker(options: UseGestureTrackerOptions = {}) {
     cameraStarting,
     cameraError,
     modelReady,
+    trackingState,
     packet,
     fps,
     setMode,

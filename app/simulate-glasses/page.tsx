@@ -127,7 +127,8 @@ export default function SimulateGlassesPage() {
   const anchorX = mode === "live" && cameraActive ? 1 - anchorLandmark.x : anchorLandmark.x;
   const anchorY = Math.max(0.14, Math.min(0.75, anchorLandmark.y - 0.16));
 
-  const glove = packet?.glove;
+  // null when fusion is off or no glove is connected (only Demo mode simulates one)
+  const glove = fusionEnabled ? (packet?.glove ?? null) : null;
   const detectedLetter = packet?.detectedLetter ?? "H";
   const confidencePct = Math.round((packet?.confidence ?? 0.92) * 100);
 
@@ -307,7 +308,13 @@ export default function SimulateGlassesPage() {
                       : "bg-zinc-800 text-zinc-400"
                   }`}
                 >
-                  {fusionEnabled ? "12 BLE SLOTS ACTIVE" : "SLOTS ZEROED"}
+                  {glove
+                    ? packet?.source === "demo-synthetic"
+                      ? "SIMULATED GLOVE"
+                      : "12 BLE SLOTS ACTIVE"
+                    : fusionEnabled
+                      ? "NO GLOVE CONNECTED"
+                      : "GLOVE OFF"}
                 </span>
               </div>
               <p className="mt-1 text-xs text-zinc-400">
@@ -320,18 +327,18 @@ export default function SimulateGlassesPage() {
             {/* 5 Finger Flex Bars */}
             <div className="space-y-2.5">
               {FINGER_NAMES.map((finger, idx) => {
-                const rawVal = fusionEnabled ? glove?.flex[idx] ?? 0.2 : 0;
+                const rawVal = glove?.flex[idx] ?? 0;
                 const pct = Math.round(rawVal * 100);
                 return (
                   <div key={finger}>
                     <div className="flex justify-between font-mono text-[11px]">
                       <span className="text-zinc-300">{finger} Flex</span>
-                      <span className="text-cyan-300">{fusionEnabled ? `${pct}%` : "OFF"}</span>
+                      <span className="text-cyan-300">{glove ? `${pct}%` : "OFF"}</span>
                     </div>
                     <div className="mt-1 h-2 overflow-hidden rounded-full bg-zinc-950">
                       <div
                         className="h-full rounded-full bg-cyan-400 transition-all duration-100"
-                        style={{ width: `${pct}%`, opacity: fusionEnabled ? 1 : 0.2 }}
+                        style={{ width: `${pct}%`, opacity: glove ? 1 : 0.2 }}
                       />
                     </div>
                   </div>
@@ -344,15 +351,15 @@ export default function SimulateGlassesPage() {
               <div className="mb-1.5 flex items-center justify-between font-mono text-[11px] text-zinc-400">
                 <span>Wrist Orientation (IMU)</span>
                 <span className="text-zinc-200">
-                  {fusionEnabled && glove
+                  {glove
                     ? `${glove.orientation.pitch}° / ${glove.orientation.roll}° / ${glove.orientation.yaw}°`
                     : "0° / 0° / 0°"}
                 </span>
               </div>
               <WristOrientationCube
-                pitch={fusionEnabled ? glove?.orientation.pitch ?? 10 : 0}
-                roll={fusionEnabled ? glove?.orientation.roll ?? -5 : 0}
-                yaw={fusionEnabled ? glove?.orientation.yaw ?? 4 : 0}
+                pitch={glove?.orientation.pitch ?? 0}
+                roll={glove?.orientation.roll ?? 0}
+                yaw={glove?.orientation.yaw ?? 0}
               />
             </div>
 

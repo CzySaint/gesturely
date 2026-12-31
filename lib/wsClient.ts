@@ -1,5 +1,4 @@
 import {
-  classifyNormalizedVectorLocally,
   DEMO_SEQUENCE_LETTERS,
   generateSyntheticGlove,
   generateSyntheticHandLandmarks,
@@ -7,11 +6,17 @@ import {
   type SignPredictionCandidate,
 } from "./demoSigns";
 import {
+  DIALECT,
+  type FrameSource,
   type GloveTelemetry,
+  type HandObservation,
+  LANGUAGE,
   type LandmarkPoint,
   normalizeHandsFrame,
   type NormalizedFramePayload,
+  PACK_ID,
 } from "./normalizeLandmarks";
+import { HeuristicPredictor, type PredictionResult } from "./predictor";
 
 export type ConnectionMode = "live" | "demo";
 export type TransportStatus = "connected" | "connecting" | "demo" | "disconnected";
@@ -19,15 +24,21 @@ export type TransportStatus = "connected" | "connecting" | "demo" | "disconnecte
 export interface InferencePacket {
   mode: ConnectionMode;
   status: TransportStatus;
+  /** null when nothing is being tracked (camera off, model loading or failed) */
+  source: FrameSource | null;
   top3: SignPredictionCandidate[];
+  /** Predictor output for real frames; null for scripted demo frames */
+  prediction: PredictionResult | null;
   detectedLetter: string;
   confidence: number;
   stabilityFrames: number;
   stabilityTarget: number;
   committedLetter: string | null;
   latencyMs: number;
-  glove: GloveTelemetry;
+  /** Real glove data, synthetic glove data in demo frames, or null when there is no glove */
+  glove: GloveTelemetry | null;
   hands: LandmarkPoint[][];
+  detections: HandObservation[];
   normalized: NormalizedFramePayload;
 }
 
@@ -81,7 +92,7 @@ export class StabilityGate {
     if (
       this.streak >= this.targetFrames &&
       this.cooldownFrames === 0 &&
-      label !== this.lastCommitted
+      !this.isSuppressedRepeat(label)
     ) {
       this.lastCommitted = label;
       this.cooldownFrames = 14;
@@ -89,6 +100,16 @@ export class StabilityGate {
     }
 
     return { streak: this.streak, committed: null };
+  }
+
+  /**
+   * Repeat policy, kept in one place so it can be replaced on its own.
+   * Known limit: a held sign commits once, so double letters are lost ("HELLO"
+   * becomes "HELO") until a different sign appears in between. Replace this with
+   * release/cooldown-based repeats when the trained model is wired in.
+   */
+  private isSuppressedRepeat(label: string): boolean {
+    return label === this.lastCommitted;
   }
 }
 
@@ -109,6 +130,7 @@ export class GesturelyWsClient {
   private status: TransportStatus = "demo";
   private wsUrl: string;
   private gate = new StabilityGate();
+  private predictor = new HeuristicPredictor();
   private onStatusChange?: (status: TransportStatus, mode: ConnectionMode) => void;
   private onInference?: (packet: InferencePacket) => void;
   private latestRemoteTop3: SignPredictionCandidate[] | null = null;
@@ -216,98 +238,143 @@ export class GesturelyWsClient {
     this.gate.reset();
   }
 
-  /**
-   * Processes either real MediaPipe hand landmarks or generates realistic
-   * simulated landmarks + BLE glove packets when in Demo mode or without hands.
-   */
-  public processFrame(
-    handsInput: LandmarkPoint[][],
-    options: {
-      gloveOverride?: GloveTelemetry;
-      useSimulationIfEmpty?: boolean;
-      forcedDemoLetter?: string;
-      timeSec?: number;
-    } = {}
+  /** Scripted demo frame. Everything in it is synthetic and tagged source: "demo-synthetic". */
+  public processDemoFrame(
+    options: { forcedDemoLetter?: string; timeSec?: number } = {}
   ): InferencePacket {
     const timeSec = options.timeSec ?? performance.now() / 1000;
-    const isSimulated =
-      this.mode === "demo" || (Boolean(options.useSimulationIfEmpty) && handsInput.length === 0);
-
-    let hands = handsInput;
-    let glove = options.gloveOverride;
-    let top3: SignPredictionCandidate[];
-
-    if (isSimulated) {
-      if (!options.forcedDemoLetter) {
-        this.demoHoldTicks += 1;
-        if (this.demoHoldTicks >= 24) {
-          this.demoHoldTicks = 0;
-          this.demoIndex = (this.demoIndex + 1) % DEMO_SEQUENCE_LETTERS.length;
-        }
+    if (!options.forcedDemoLetter) {
+      this.demoHoldTicks += 1;
+      if (this.demoHoldTicks >= 24) {
+        this.demoHoldTicks = 0;
+        this.demoIndex = (this.demoIndex + 1) % DEMO_SEQUENCE_LETTERS.length;
       }
-      const activeLetter = options.forcedDemoLetter ?? DEMO_SEQUENCE_LETTERS[this.demoIndex];
-      const pose = getDemoPose(activeLetter);
-      hands = [generateSyntheticHandLandmarks(activeLetter, timeSec)];
-      glove = glove ?? generateSyntheticGlove(activeLetter, timeSec);
+    }
+    const activeLetter = options.forcedDemoLetter ?? DEMO_SEQUENCE_LETTERS[this.demoIndex];
+    const pose = getDemoPose(activeLetter);
+    const secondLetter = DEMO_SEQUENCE_LETTERS[(this.demoIndex + 2) % DEMO_SEQUENCE_LETTERS.length];
+    const thirdLetter = pose.letter === "H" ? "U" : "B";
+    const jitter = Math.sin(timeSec * 3.7) * 0.025;
 
-      const secondLetter = DEMO_SEQUENCE_LETTERS[(this.demoIndex + 2) % DEMO_SEQUENCE_LETTERS.length];
-      const thirdLetter = pose.letter === "H" ? "U" : "B";
-      const jitter = Math.sin(timeSec * 3.7) * 0.025;
-      top3 = [
+    return this.buildPacket({
+      source: "demo-synthetic",
+      detections: [
+        {
+          landmarks: generateSyntheticHandLandmarks(activeLetter, timeSec),
+          handedness: "Right",
+          score: 1,
+        },
+      ],
+      frame: { width: 640, height: 480 },
+      top3: [
         { label: activeLetter, confidence: Number((0.92 + jitter).toFixed(3)) },
         { label: secondLetter === activeLetter ? "V" : secondLetter, confidence: 0.05 },
         { label: thirdLetter === activeLetter ? "S" : thirdLetter, confidence: 0.03 },
-      ];
-    } else {
-      const normalizedTemp = normalizeHandsFrame(hands, glove);
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.ws.send(
-          JSON.stringify({
-            type: "landmarks",
-            vector138: normalizedTemp.vector138,
-            handCount: normalizedTemp.handCount,
-            timestampMs: normalizedTemp.timestampMs,
-          })
-        );
-      }
+      ],
+      prediction: null,
+      // Shown on screen only: never reaches normalized.glove12.
+      displayGlove: generateSyntheticGlove(activeLetter, timeSec),
+      latencyMs: Math.round(18 + (Math.sin(timeSec * 2) + 1) * 6),
+    });
+  }
 
-      if (this.status === "connected" && this.latestRemoteTop3?.length) {
-        top3 = this.latestRemoteTop3;
-      } else if (hands.length > 0) {
-        top3 = classifyNormalizedVectorLocally(normalizedTemp.primary63);
-        if (!glove) {
-          glove = generateSyntheticGlove(top3[0]?.label ?? "B", timeSec);
-        }
-      } else {
-        top3 = [];
-      }
+  /** One real tracked camera frame. Never simulates, even when no hand is visible. */
+  public processTrackedFrame(
+    detections: HandObservation[],
+    frame: { width: number; height: number; timestampMs?: number },
+    options: { glove?: GloveTelemetry | null; detectMs?: number } = {}
+  ): InferencePacket {
+    const normalized = normalizeHandsFrame(detections, frame, { glove: options.glove });
+
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(
+        JSON.stringify({
+          type: "landmarks",
+          language: LANGUAGE,
+          dialect: DIALECT,
+          packId: PACK_ID,
+          vector126: normalized.vector126,
+          glove12: normalized.glove12,
+          hasGlove: normalized.hasGlove,
+          slotPresent: normalized.slotPresent,
+          slotHandedness: normalized.slotHandedness,
+          handCount: normalized.handCount,
+          timestampMs: normalized.timestampMs,
+        })
+      );
     }
 
-    const normalized = normalizeHandsFrame(hands, glove);
-    const topCandidate = top3[0];
-    const detectedLetter = topCandidate?.label ?? "—";
-    const confidence = topCandidate?.confidence ?? 0;
+    const remote = this.status === "connected" ? this.latestRemoteTop3 : null;
+    const prediction: PredictionResult =
+      remote?.length && normalized.handCount > 0
+        ? {
+            candidates: remote.map(({ label, confidence }) => ({ gloss: label, confidence })),
+            source: "api",
+            modelId: "remote-ws",
+            language: LANGUAGE,
+            dialect: DIALECT,
+            packId: PACK_ID,
+          }
+        : this.predictor.predictSync([normalized]);
 
-    const gateResult = this.gate.update(
-      topCandidate ? topCandidate.label : "",
-      confidence
-    );
+    return this.buildPacket({
+      source: "mediapipe-live",
+      detections,
+      frame,
+      normalized,
+      top3: prediction.candidates.map(({ gloss, confidence }) => ({ label: gloss, confidence })),
+      prediction,
+      displayGlove: options.glove?.connected ? options.glove : null,
+      latencyMs:
+        this.status === "connected"
+          ? this.latestRemoteLatency
+          : Math.round(options.detectMs ?? 0),
+    });
+  }
 
+  /** Empty packet for when nothing is being tracked (camera off, model loading or failed). */
+  public createIdlePacket(): InferencePacket {
+    this.gate.reset();
+    return this.buildPacket({
+      source: null,
+      detections: [],
+      frame: { width: 0, height: 0 },
+      top3: [],
+      prediction: null,
+      displayGlove: null,
+      latencyMs: 0,
+    });
+  }
+
+  private buildPacket(input: {
+    source: FrameSource | null;
+    detections: HandObservation[];
+    frame: { width: number; height: number; timestampMs?: number };
+    normalized?: NormalizedFramePayload;
+    top3: SignPredictionCandidate[];
+    prediction: PredictionResult | null;
+    displayGlove: GloveTelemetry | null;
+    latencyMs: number;
+  }): InferencePacket {
+    const top = input.top3[0];
+    const gateResult = this.gate.update(top?.label ?? "", top?.confidence ?? 0);
     const packet: InferencePacket = {
       mode: this.mode,
       status: this.status,
-      top3,
-      detectedLetter,
-      confidence,
+      source: input.source,
+      top3: input.top3,
+      prediction: input.prediction,
+      detectedLetter: top?.label ?? "—",
+      confidence: top?.confidence ?? 0,
       stabilityFrames: gateResult.streak,
       stabilityTarget: this.gate.targetFrames,
       committedLetter: gateResult.committed,
-      latencyMs: this.status === "connected" ? this.latestRemoteLatency : Math.round(18 + (Math.sin(timeSec * 2) + 1) * 6),
-      glove: glove ?? generateSyntheticGlove(detectedLetter === "—" ? "B" : detectedLetter, timeSec),
-      hands,
-      normalized,
+      latencyMs: input.latencyMs,
+      glove: input.displayGlove,
+      hands: input.detections.map((hand) => hand.landmarks),
+      detections: input.detections,
+      normalized: input.normalized ?? normalizeHandsFrame(input.detections, input.frame),
     };
-
     this.onInference?.(packet);
     return packet;
   }

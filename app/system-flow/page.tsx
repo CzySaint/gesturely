@@ -259,7 +259,7 @@ export default function SystemFlowPage() {
                   <Cpu className="h-3.5 w-3.5 text-cyan-400" />
                   Vector Length
                 </span>
-                <span className="text-zinc-100">{packet?.normalized.vector138.length ?? 138} floats</span>
+                <span className="text-zinc-100">{packet?.normalized.vector126.length ?? 126} floats</span>
               </div>
               <div className="flex items-center justify-between text-zinc-400">
                 <span className="inline-flex items-center gap-1">

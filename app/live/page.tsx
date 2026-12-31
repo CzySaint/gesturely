@@ -17,8 +17,16 @@ import {
 import { ModeToggle } from "@/components/ModeToggle";
 import { SpeechToSignReply } from "@/components/SpeechToSignReply";
 import { speakText, useWakeLock } from "@/lib/useSpeech";
-import { useGestureTracker } from "@/lib/useGestureTracker";
+import { useGestureTracker, type TrackingState } from "@/lib/useGestureTracker";
 import type { InferencePacket } from "@/lib/wsClient";
+
+const TRACKING_LABELS: Record<TrackingState, { header: string; hud: string }> = {
+  demo: { header: "Demo Skeleton Active", hud: "DEMO STREAM · NOT REAL SIGNING" },
+  idle: { header: "Camera Off", hud: "CAMERA OFF" },
+  loading: { header: "Loading Hand Tracking", hud: "LOADING HAND TRACKING..." },
+  tracking: { header: "Camera Tracking", hud: "LIVE MEDIAPIPE" },
+  failed: { header: "Hand Tracking Failed", hud: "TRACKING FAILED · NO DETECTION" },
+};
 
 function LiveTranslatorContent() {
   const searchParams = useSearchParams();
@@ -41,6 +49,7 @@ function LiveTranslatorContent() {
     cameraActive,
     cameraStarting,
     cameraError,
+    trackingState,
     packet,
     fps,
     setMode,
@@ -62,6 +71,11 @@ function LiveTranslatorContent() {
     }
   }, [sessionId]);
 
+  // Demo letters must not stay in the buffer once the user switches to live.
+  useEffect(() => {
+    if (mode === "live") setWordBuffer("");
+  }, [mode]);
+
   const detectedLetter = packet?.detectedLetter ?? "—";
   const confidencePct = Math.round((packet?.confidence ?? 0) * 100);
   const stability = packet?.stabilityFrames ?? 0;
@@ -82,6 +96,12 @@ function LiveTranslatorContent() {
           <div>
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold text-zinc-100">Gesturely Live</span>
+              <span
+                title="KSL pack and custom signs are planned"
+                className="rounded border border-zinc-700 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300"
+              >
+                ASL
+              </span>
               {sessionId && (
                 <span className="rounded bg-cyan-400/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
                   {sessionId}
@@ -89,7 +109,7 @@ function LiveTranslatorContent() {
               )}
             </div>
             <p className="font-mono text-[11px] text-zinc-400">
-              {cameraActive ? "640×480 Rear Cam" : "Demo Skeleton Active"} · {fps} FPS
+              {TRACKING_LABELS[trackingState].header} · {fps} FPS
             </p>
           </div>
         </div>
@@ -139,10 +159,10 @@ function LiveTranslatorContent() {
           {/* Top HUD Overlay */}
           <div className="pointer-events-none absolute inset-x-3 top-3 flex items-center justify-between gap-2">
             <span className="rounded-lg border border-zinc-800 bg-zinc-950/85 px-2.5 py-1 font-mono text-[11px] text-zinc-200 backdrop-blur">
-              {mode === "demo" || !cameraActive ? "DEMO STREAM · 21-PT SKELETON" : "LIVE MEDIAPIPE · REAR"}
+              {TRACKING_LABELS[trackingState].hud}
             </span>
             <span className="rounded-lg border border-zinc-800 bg-zinc-950/85 px-2.5 py-1 font-mono text-[11px] text-cyan-300 backdrop-blur">
-              {packet?.normalized.handCount ?? 1} hand · {packet?.latencyMs ?? 20}ms
+              {packet?.normalized.handCount ?? 0} hand · {packet?.latencyMs ?? 0}ms
             </span>
           </div>
 

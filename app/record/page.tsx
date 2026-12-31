@@ -2,58 +2,88 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Camera, CameraOff, Download, Pause, Play, RotateCcw, Timer } from "lucide-react";
+import config from "@/config/landmark-config.json";
 import { ModeToggle } from "@/components/ModeToggle";
 import { ALPHABET_LETTERS } from "@/lib/demoSigns";
 import { drawHandSkeleton } from "@/lib/handTracking";
-import type { LandmarkPoint } from "@/lib/normalizeLandmarks";
-import { useGestureTracker } from "@/lib/useGestureTracker";
+import {
+  DIALECT,
+  LANGUAGE,
+  PACK_ID,
+  type FrameSource,
+  type HandObservation,
+  type NormalizedFramePayload,
+} from "@/lib/normalizeLandmarks";
+import { useGestureTracker, type TrackingState } from "@/lib/useGestureTracker";
 import type { InferencePacket } from "@/lib/wsClient";
 
 interface CapturedSampleFrame {
   frameIndex: number;
-  timestampMs: number;
-  landmarks21: LandmarkPoint[];
-  vector63: number[];
-  vector138: number[];
+  source: FrameSource;
+  hands: HandObservation[];
+  normalized: NormalizedFramePayload;
+}
+
+/** Fixed when the countdown starts, so later clicks cannot relabel or mix a capture. */
+interface CaptureSession {
+  label: string;
+  source: FrameSource;
+  noHandFrames: number;
 }
 
 const TARGET_BURST_FRAMES = 50;
+/** Discard the capture if no frame with a visible hand arrives for this long */
+const NO_HAND_TIMEOUT_MS = 10_000;
+
+/** The frame source a tracking state produces, or null when capture must be blocked. */
+function captureSourceFor(state: TrackingState): FrameSource | null {
+  if (state === "tracking") return "mediapipe-live";
+  if (state === "demo") return "demo-synthetic";
+  return null;
+}
 
 export default function RecordDatasetPage() {
   const [selectedLetter, setSelectedLetter] = useState("A");
   const [phase, setPhase] = useState<"idle" | "countdown" | "recording" | "ready">("idle");
   const [countdown, setCountdown] = useState(3);
+  const [session, setSession] = useState<CaptureSession | null>(null);
+  const [captureNote, setCaptureNote] = useState<string | null>(null);
   const [capturedFrames, setCapturedFrames] = useState<CapturedSampleFrame[]>([]);
   const [replayIndex, setReplayIndex] = useState(0);
   const [isReplaying, setIsReplaying] = useState(false);
 
   const replayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const framesRef = useRef<CapturedSampleFrame[]>([]);
+  const sessionRef = useRef<CaptureSession | null>(null);
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
 
   const handlePacket = useCallback((pkt: InferencePacket) => {
-    if (phaseRef.current !== "recording") return;
+    const active = sessionRef.current;
+    if (phaseRef.current !== "recording" || !active) return;
+    if (pkt.source !== active.source) return;
+    if (framesRef.current.length >= TARGET_BURST_FRAMES) return;
+    if (pkt.normalized.handCount === 0) {
+      // Counted, not saved: a frame without a hand would be all zeros.
+      active.noHandFrames += 1;
+      return;
+    }
 
-    const hand21 = pkt.hands[0] ?? [];
-    setCapturedFrames((prev) => {
-      if (prev.length >= TARGET_BURST_FRAMES) return prev;
-      const next: CapturedSampleFrame[] = [
-        ...prev,
-        {
-          frameIndex: prev.length,
-          timestampMs: pkt.normalized.timestampMs,
-          landmarks21: hand21,
-          vector63: pkt.normalized.primary63,
-          vector138: pkt.normalized.vector138,
-        },
-      ];
-      if (next.length >= TARGET_BURST_FRAMES) {
-        setPhase("ready");
-        setReplayIndex(0);
-        setIsReplaying(true);
-      }
-      return next;
-    });
+    framesRef.current = [
+      ...framesRef.current,
+      {
+        frameIndex: framesRef.current.length,
+        source: active.source,
+        hands: pkt.detections,
+        normalized: pkt.normalized,
+      },
+    ];
+    setCapturedFrames(framesRef.current);
+    if (framesRef.current.length >= TARGET_BURST_FRAMES) {
+      setPhase("ready");
+      setReplayIndex(0);
+      setIsReplaying(true);
+    }
   }, []);
 
   const {
@@ -64,6 +94,7 @@ export default function RecordDatasetPage() {
     cameraActive,
     cameraStarting,
     cameraError,
+    trackingState,
     setMode,
     startCamera,
     stopCamera,
@@ -75,14 +106,49 @@ export default function RecordDatasetPage() {
     onPacket: handlePacket,
   });
 
+  const captureSource = captureSourceFor(trackingState);
+
+  const clearCapture = useCallback((note: string | null) => {
+    framesRef.current = [];
+    sessionRef.current = null;
+    setSession(null);
+    setCapturedFrames([]);
+    setReplayIndex(0);
+    setIsReplaying(false);
+    setPhase("idle");
+    setCaptureNote(note);
+  }, []);
+
   const startCountdown = useCallback(() => {
     if (phaseRef.current === "countdown" || phaseRef.current === "recording") return;
-    setCapturedFrames([]);
-    setIsReplaying(false);
-    setReplayIndex(0);
+    if (!captureSource) {
+      setCaptureNote("Capture is blocked until the camera is on and hand tracking has loaded.");
+      return;
+    }
+    clearCapture(null);
+    sessionRef.current = { label: selectedLetter, source: captureSource, noHandFrames: 0 };
+    setSession(sessionRef.current);
     setCountdown(3);
     setPhase("countdown");
-  }, []);
+  }, [captureSource, clearCapture, selectedLetter]);
+
+  // Throw the capture away if its source disappears partway (camera stopped, tracking
+  // failed, mode switched), so one sample never mixes sources.
+  useEffect(() => {
+    if (phase !== "countdown" && phase !== "recording") return;
+    if (captureSource !== sessionRef.current?.source) {
+      clearCapture("Capture discarded: tracking stopped or the mode changed partway through.");
+    }
+  }, [captureSource, clearCapture, phase]);
+
+  useEffect(() => {
+    if (phase !== "recording") return;
+    const timer = window.setTimeout(() => {
+      clearCapture("Capture discarded: no hand was visible for 10 seconds. Try again.");
+    }, NO_HAND_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+    // Each captured frame restarts the timer, so slow devices still finish.
+  }, [capturedFrames.length, clearCapture, phase]);
 
   // Spacebar shortcut to start 3-second countdown
   useEffect(() => {
@@ -128,41 +194,76 @@ export default function RecordDatasetPage() {
     if (!ctx) return;
 
     const frame = capturedFrames[replayIndex];
-    if (!frame || frame.landmarks21.length < 21) {
+    if (!frame) {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       return;
     }
-    drawHandSkeleton(ctx, [frame.landmarks21], canvas.width, canvas.height, {
-      mirrored: mode === "live" && cameraActive,
-      lineColor: "rgba(52, 211, 153, 0.9)",
-      wristColor: "#22d3ee",
-    });
-  }, [cameraActive, capturedFrames, mode, replayIndex]);
+    canvas.width = frame.normalized.width;
+    canvas.height = frame.normalized.height;
+    drawHandSkeleton(
+      ctx,
+      frame.hands.map((hand) => hand.landmarks),
+      canvas.width,
+      canvas.height,
+      {
+        mirrored: frame.source === "mediapipe-live",
+        lineColor: "rgba(52, 211, 153, 0.9)",
+        wristColor: "#22d3ee",
+      }
+    );
+  }, [capturedFrames, replayIndex]);
 
   const downloadJson = () => {
-    if (capturedFrames.length === 0) return;
+    if (!session || capturedFrames.length === 0) return;
     const payload = {
       platform: "Gesturely",
-      schemaVersion: "1.0",
-      targetEndpoint: "POST /api/samples",
-      label: selectedLetter,
+      schemaVersion: config.schemaVersion,
+      normalizerVersion: config.normalizerVersion,
+      landmarkModel: session.source === "mediapipe-live" ? config.hand.model : null,
+      layout: config.activeLayout,
+      language: LANGUAGE,
+      dialect: DIALECT,
+      packId: PACK_ID,
+      label: session.label,
+      source: session.source,
+      hasGlove: capturedFrames.some((frame) => frame.normalized.hasGlove),
+      primaryHand: config.slots.primaryHand,
+      mirrorLeftToRight: config.slots.mirrorLeftToRight,
       frameCount: capturedFrames.length,
+      skippedNoHandFrames: session.noHandFrames,
       capturedAt: new Date().toISOString(),
-      frames: capturedFrames.map((f) => ({
-        frameIndex: f.frameIndex,
-        timestampMs: f.timestampMs,
-        vector63: f.vector63,
-        vector138: f.vector138,
+      frames: capturedFrames.map(({ frameIndex, source, hands, normalized }) => ({
+        frameIndex,
+        timestampMs: normalized.timestampMs,
+        source,
+        width: normalized.width,
+        height: normalized.height,
+        // Raw tracker output: unmirrored, 0..1 image coordinates
+        hands: hands.map(({ handedness, score, landmarks }) => ({
+          handedness,
+          score,
+          landmarks: landmarks.map((pt) => [pt.x, pt.y, pt.z]),
+        })),
+        slotPresent: normalized.slotPresent,
+        slotHandedness: normalized.slotHandedness,
+        slotConflict: normalized.slotConflict,
+        primaryHandedness: normalized.primaryHandedness,
+        vector126: normalized.vector126,
+        primary63: normalized.primary63,
+        primaryMirrored: normalized.primaryMirrored,
+        hasGlove: normalized.hasGlove,
+        glove12: normalized.glove12,
       })),
     };
 
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    const blob = new Blob([JSON.stringify(payload)], {
       type: "application/json",
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `gesturely-${selectedLetter}-50frames.json`;
+    const demoTag = session.source === "demo-synthetic" ? "DEMO-" : "";
+    a.download = `gesturely-${demoTag}${LANGUAGE}-${session.label}-${capturedFrames.length}frames.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -174,7 +275,7 @@ export default function RecordDatasetPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/75 px-4 py-3">
           <div>
             <h1 className="text-base font-semibold text-zinc-100">
-              Alphabet Dataset Studio (A–Z)
+              ASL Alphabet Dataset Studio (A–Z)
             </h1>
             <p className="font-mono text-xs text-zinc-400">
               Pick a letter, press <kbd className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 text-cyan-300">Spacebar</kbd> for 3s countdown, capture 50 normalized frames
@@ -205,6 +306,19 @@ export default function RecordDatasetPage() {
         {cameraError && (
           <div className="mt-3 rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 py-2 text-xs text-amber-200">
             {cameraError}
+          </div>
+        )}
+
+        {captureNote && (
+          <div className="mt-3 rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 py-2 text-xs text-amber-200">
+            {captureNote}
+          </div>
+        )}
+
+        {trackingState === "demo" && (
+          <div className="mt-3 rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 py-2 text-xs text-amber-200">
+            Demo mode: captures are synthetic, labeled <code>demo-synthetic</code>, and must not be used for
+            training. Press Use Webcam to record real signing.
           </div>
         )}
 
@@ -285,7 +399,7 @@ export default function RecordDatasetPage() {
             <button
               type="button"
               onClick={startCountdown}
-              disabled={phase === "countdown" || phase === "recording"}
+              disabled={!captureSource || phase === "countdown" || phase === "recording"}
               className="inline-flex items-center justify-center gap-2 rounded-xl bg-cyan-400 py-3 text-sm font-semibold text-zinc-950 hover:bg-cyan-300 disabled:opacity-60"
             >
               <Timer className="h-4 w-4" />
@@ -294,7 +408,13 @@ export default function RecordDatasetPage() {
                   ? `Countdown (${countdown}s)...`
                   : phase === "recording"
                     ? "Burst Capturing 50 Frames..."
-                    : "Start 3s Countdown (or Press Spacebar)"}
+                    : trackingState === "loading"
+                      ? "Loading Hand Tracking..."
+                      : !captureSource
+                        ? "Start the Webcam to Capture"
+                        : trackingState === "demo"
+                          ? "Capture Demo Sample (Not for Training)"
+                          : "Start 3s Countdown (or Press Spacebar)"}
               </span>
             </button>
           </section>
@@ -304,6 +424,7 @@ export default function RecordDatasetPage() {
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-zinc-100">
                 Captured Skeleton Replay
+                {session && phase === "ready" ? ` · ${session.label} (${session.source})` : ""}
               </h2>
               <span className="font-mono text-xs text-emerald-300">
                 {capturedFrames.length > 0
@@ -354,12 +475,7 @@ export default function RecordDatasetPage() {
               <button
                 type="button"
                 disabled={capturedFrames.length === 0}
-                onClick={() => {
-                  setCapturedFrames([]);
-                  setReplayIndex(0);
-                  setIsReplaying(false);
-                  setPhase("idle");
-                }}
+                onClick={() => clearCapture(null)}
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950 py-2.5 text-xs font-semibold text-zinc-200 hover:border-zinc-500 disabled:opacity-40"
               >
                 <RotateCcw className="h-4 w-4" />
@@ -368,7 +484,7 @@ export default function RecordDatasetPage() {
 
               <button
                 type="button"
-                disabled={capturedFrames.length === 0}
+                disabled={phase !== "ready"}
                 onClick={downloadJson}
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-400 py-2.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-300 disabled:opacity-40"
               >
