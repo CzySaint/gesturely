@@ -1,12 +1,12 @@
 # Gesturely
 
-**Gesturely** is a software-first Kenyan Sign Language (KSL) and ASL translation web platform designed for eye-level communication between Deaf children, parents, and friends.
+**Gesturely** is a software-first American Sign Language (ASL) translation prototype, with a Kenyan Sign Language (KSL) pack and custom-sign mode planned, designed for eye-level communication between Deaf children, parents, and friends.
 
 ## Features
 
 - **21-Point Hand Tracking (`lib/handTracking.ts`)**: Browser-based MediaPipe `HandLandmarker` (`float16`, `VIDEO` mode, up to 2 hands) with real-time skeleton rendering.
-- **Scale & Position Normalization (`lib/normalizeLandmarks.ts`)**: Translates landmarks to wrist origin (`landmark[0]`) and divides by Euclidean palm length (`landmark[0] -> landmark[9]`), producing **63 floats per hand** (`126` for two hands + `12` reserved slots for BLE motion-glove telemetry = `138` total vector floats).
-- **Graceful WebSocket & Demo Simulation (`lib/wsClient.ts`)**: Connects to `NEXT_PUBLIC_WS_URL` when available and automatically falls back to a local Demo/Simulation mode (with a 10-frame stability gate) whenever no backend or camera is active.
+- **Scale & Position Normalization (`lib/normalizeLandmarks.ts`)**: Translates landmarks to wrist origin (`landmark[0]`) and divides by Euclidean palm length (`landmark[0] -> landmark[9]`), after correcting x and z for the frame's aspect ratio, producing **63 floats per hand** in fixed `[Right, Left]` slots (`126` total). `glove12` is `null` unless real glove hardware is connected. The settings live in `config/landmark-config.json` and are shared with `ml/normalize.py`; run `python3 ml/parity_test.py` after changing either normalizer.
+- **Graceful WebSocket & Demo Simulation (`lib/wsClient.ts`)**: Connects to `NEXT_PUBLIC_WS_URL` when available and otherwise predicts locally (with a 10-frame stability gate). Simulated frames appear only in Demo mode and are tagged `source: "demo-synthetic"`.
 - **Bidirectional Communication**: Includes Sign-to-Speech (`speechSynthesis`) and a Speech-to-Sign reply demo (`SpeechRecognition` + text fallback).
 
 ## Routes
@@ -18,7 +18,7 @@
 | `/demo-hub` | Judge QR station generating a scannable `QRCodeSVG` to `/live?session=judge-demo`, copyable URL, mode status, and 3-step guide. |
 | `/simulate-glasses` | Glasses POV simulator with eyewear vignette, `translate3d` hand-anchored `/hud` pill, Camera vs Motion Glove Fusion panel (5 flex bars + Three.js 3D wrist orientation), and 45° Optical Combiner Mode (`#000000` + `scaleX(-1)`). |
 | `/system-flow` | Interactive 5-node pipeline X-ray (`@xyflow/react`) tracing Capture → Normalization → Cloud ML & PostgreSQL → 10-Frame Stability Gate → Dual Output. |
-| `/record` | Alphabet Dataset Studio (`A–Z`), Spacebar 3-second countdown, 50-frame normalized burst capture, skeleton animation replay, and JSON export (shaped for `POST /api/samples`). |
+| `/record` | Alphabet Dataset Studio (`A–Z`), Spacebar 3-second countdown, 50-frame normalized burst capture, skeleton animation replay, and JSON export with raw landmarks, frame size, handedness, `source` (`mediapipe-live` or `demo-synthetic`), `hasGlove`, `language` and `dialect`. Demo captures are labeled and named `DEMO`. |
 | `/workspace` | Split-screen telemetry workbench with live webcam/FPS on the left and 63-float vector readout, Top-3 probability bars, word builder, and Speech-to-Sign reply on the right. |
 
 ## Running Locally

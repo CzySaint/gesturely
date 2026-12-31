@@ -8,7 +8,7 @@ import { speakText } from "@/lib/useSpeech";
 import { useGestureTracker } from "@/lib/useGestureTracker";
 
 export default function WorkspacePage() {
-  const [wordBuffer, setWordBuffer] = useState("KSL ");
+  const [wordBuffer, setWordBuffer] = useState("");
 
   const {
     videoRef,

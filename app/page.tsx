@@ -40,7 +40,7 @@ const THREE_LAYERS = [
     icon: Radio,
     accent: "text-amber-400 border-amber-400/30 bg-amber-400/10",
     description:
-      "Lightweight 5-finger flex sensors and wrist IMU orientation packed into 12 reserved vector slots to disambiguate occluded fingers and rapid KSL transitions.",
+      "Lightweight 5-finger flex sensors and wrist IMU orientation packed into 12 reserved vector slots to disambiguate occluded fingers and rapid sign transitions.",
   },
 ];
 
@@ -110,7 +110,7 @@ export default function HomePage() {
           <div className="flex flex-wrap items-center gap-2.5 text-xs font-medium text-cyan-300">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-cyan-400/35 bg-cyan-400/10 px-3 py-1">
               <Sparkles className="h-3.5 w-3.5" />
-              Software-First KSL &amp; ASL Platform
+              ASL First · KSL Pack Planned
             </span>
             <span className="rounded-full border border-zinc-800 bg-zinc-900 px-3 py-1 font-mono text-zinc-300">
               Zero Backend Required for Demo
@@ -123,9 +123,9 @@ export default function HomePage() {
                 Eye-level sign translation for Deaf children, parents, and friends.
               </h1>
               <p className="mt-4 max-w-2xl text-base leading-relaxed text-zinc-300 sm:text-lg">
-                Gesturely turns any browser or mobile rear camera into a real-time Kenyan Sign
-                Language (KSL) and ASL translation workbench—bridging spoken and signed
-                conversation without forcing eyes down to a screen.
+                Gesturely turns any browser or mobile rear camera into a real-time American
+                Sign Language (ASL) translation workbench, with a Kenyan Sign Language (KSL) pack
+                and custom signs planned.
               </p>
 
               <div className="mt-7 flex flex-wrap gap-3">

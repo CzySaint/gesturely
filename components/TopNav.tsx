@@ -51,7 +51,7 @@ export function TopNav() {
           </span>
           <div className="flex items-baseline gap-2">
             <span className="text-base font-semibold tracking-tight">Gesturely</span>
-            <span className="hidden font-mono text-[11px] text-zinc-400 sm:inline">KSL / ASL</span>
+            <span className="hidden font-mono text-[11px] text-zinc-400 sm:inline">ASL · KSL planned</span>
           </div>
         </Link>
 

@@ -4,11 +4,11 @@ import { TopNav } from "@/components/TopNav";
 
 export const metadata: Metadata = {
   title: {
-    default: "Gesturely — Eye-Level KSL & ASL Sign Translation",
+    default: "Gesturely — Eye-Level ASL Sign Translation",
     template: "%s | Gesturely",
   },
   description:
-    "Software-first Kenyan Sign Language (KSL) and ASL translation platform empowering eye-level communication for Deaf children, parents, and friends.",
+    "Software-first American Sign Language (ASL) translation prototype for eye-level communication between Deaf children, parents, and friends. A Kenyan Sign Language (KSL) pack is planned.",
 };
 
 export const viewport: Viewport = {
