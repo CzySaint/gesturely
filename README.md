@@ -2,7 +2,8 @@
 
 An American Sign Language (ASL) translation prototype that runs in the browser, for eye-level
 conversation between Deaf children, parents and friends. A Kenyan Sign Language (KSL) pack is
-planned with fluent KSL signers; the app does not recognize KSL today.
+planned with fluent KSL signers. Today the app knows no KSL by itself; it can only match KSL signs
+you teach it in your own browser.
 
 **Status:** tracking, recording, Teach a Sign, sentence building, speech and replies work. No
 recognition model has been trained yet, so the app shows "Model weights not loaded" instead of
@@ -23,10 +24,10 @@ Open http://localhost:3000. Nothing needs to be configured; `.env.example` lists
 | --- | --- |
 | `/live` | Letters or whole signs to text and speech, and typed or spoken replies shown in sign |
 | `/record` | Record consented signing as landmarks, or teach the app your own sign |
-| `/workspace` | Live measurements: speed, coordinates, model output, commit states |
+| `/workspace` | Live measurements, a device benchmark, the parity check, errors and fallbacks, and training runs |
 | `/system-flow` | What each step is doing now |
-| `/simulate-glasses` | A concept view of captions in glasses. No glasses or glove hardware exists |
-| `/demo-hub` | QR code for opening the app on a phone |
+| `/simulate-glasses` | A concept view of captions in glasses, fed by the real translator. No hardware exists |
+| `/demo-hub` | QR code for a phone, a test script for judges, and a check of the device |
 
 Demo mode plays a cartoon hand spelling HELLO. It is labelled as a simulation everywhere and never mixes with live results.
 
@@ -42,7 +43,7 @@ Demo mode plays a cartoon hand spelling HELLO. It is labelled as a simulation ev
 
 - Video never leaves the browser and is never saved. Recordings are landmark points, kept in the browser until you export them. They still show how a person moves, so treat them as personal data.
 - **Polish online** is optional and off until pressed. It sends only common sign names to Gemini's free tier, which Google may use to improve its products. Spelled words, taught signs and health words are replaced with placeholders first, and the server refuses anything else.
-- The optional cloud voice speaks only sentences made of common signs. Anything with a spelled word, taught sign or health word uses the device voice.
+- The optional cloud voice speaks only sentences made of common signs. Anything else, such as a spelled word, taught sign or health word, uses the device voice. The allowed words are in `config/public-words.json` and `config/prompts`.
 - Browser voice input may send audio to a cloud service. Typing does not.
 
 ## Train a model
@@ -58,7 +59,7 @@ uvx kaggle kernels output YOUR_KAGGLE_USERNAME/gesturely-train -p ml/runs/kaggle
 
 This fills `public/models/` and `config/metrics.json`. Git ignores the models, so upload them with `scripts/upload_assets_r2.md` before deploying. A letter model is under 2 MB and may instead be added on purpose with `git add -f`.
 
-To check the pipeline without data: `pip install -r ml/requirements.txt`, then `python3 ml/smoke_test.py`. Read `docs/EVALUATION.md` before quoting any result.
+To check the pipeline without data: `pip install -r ml/requirements.txt`, then `python3 ml/smoke_test.py`. Read `docs/VALIDATION_PROTOCOL.md` before quoting any result.
 
 ## Add reference signs
 
@@ -78,13 +79,16 @@ npm run parity
 npm run build
 ```
 
+Measure a phone or laptop with the benchmark on `/workspace`, then save the copied result with `node scripts/benchmark_report.mjs add result.json`.
+
 ## Data and licenses
 
 | Source | License | Use |
 | --- | --- | --- |
 | Kaggle asl-signs, asl-fingerspelling | CC BY 4.0 | Training. Credit Google and the Deaf Professional Arts Network |
 | e-kitabu Kenyan fingerspelling | CC BY-NC-SA 4.0 | Research only, never in a product |
-| Maseno KSL pose dataset | CC BY 4.0 | Not used: 33 body points and no hands |
+| KSL Word Based Pose Dataset, Maina et al. ([Zenodo](https://doi.org/10.5281/zenodo.14974973)) | CC BY 4.0 | Not used: 33 body points and no hands |
+| Task Mate Kenyan Sign Language challenge | Not confirmed | Not used |
 | MediaPipe, ONNX Runtime Web, Kokoro | Apache-2.0, MIT, Apache-2.0 | Run in the browser |
 
 WLASL and ASL Citizen are not used, because their terms do not allow commercial claims. Vercel's Hobby plan is for non-commercial use.

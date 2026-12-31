@@ -1,6 +1,7 @@
 {
-  "note": "Written only by ml/export_onnx.py from a real evaluation. null means there is no result yet. Do not edit by hand.",
+  "note": "Do not edit by hand. ml/export_onnx.py writes letters and words from a real evaluation, and scripts/benchmark_report.mjs adds deviceBenchmarks. null or empty means there is no result yet.",
   "updatedAt": null,
   "letters": null,
-  "words": null
+  "words": null,
+  "deviceBenchmarks": []
 }
