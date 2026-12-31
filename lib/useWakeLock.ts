@@ -2,24 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export function speakText(text: string): boolean {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-    return false;
-  }
-  const clean = text.trim();
-  if (!clean) return false;
-  try {
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(clean);
-    utterance.rate = 0.96;
-    utterance.pitch = 1.0;
-    window.speechSynthesis.speak(utterance);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 interface WakeLockSentinelLike {
   release: () => Promise<void>;
 }
