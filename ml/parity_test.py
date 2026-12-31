@@ -1,16 +1,17 @@
-"""Check that the Python and TypeScript normalizers agree on /record exports.
+"""Check that the Python and TypeScript normalizers agree.
 
     python3 ml/parity_test.py                    # the 10-frame fixture
-    python3 ml/parity_test.py my-export.json ... # your own exports
+    python3 ml/parity_test.py my-export.json ... # your own /record exports
     python3 ml/parity_test.py --allow-demo x.json
 
-Each file is compared twice: against the vectors saved in it by the browser, and
-against the current lib/normalizeLandmarks.ts run through Node.
+Each file is compared twice: against the vectors the browser saved in it, and against
+the current lib/normalizeLandmarks.ts run through Node, with every option on and off.
 """
 from __future__ import annotations
 
 import argparse
 import copy
+import itertools
 import json
 import subprocess
 import sys
@@ -18,23 +19,27 @@ from pathlib import Path
 
 import numpy as np
 
-from normalize import CONFIG, HAND_FLOATS, load_export, normalize_frame, normalize_hand
+from normalize import CONFIG, check_take, normalize_frame, normalize_hand, resample_indices
 
 HERE = Path(__file__).resolve().parent
-FIXTURE = HERE / "fixtures" / "parity_10frames.json"
+FIXTURE = HERE / "fixtures" / "sample_10_frames.json"
 TOLERANCE = CONFIG["parityMaxAbsDiff"]
-VECTORS = ("vector126", "primary63")
+VECTORS = ("vector126", "primary63", "stageA63", "holistic")
 METADATA = ("slotPresent", "slotHandedness", "slotConflict", "primaryHandedness", "primaryMirrored")
+RESAMPLE_CASES = [(1, 32), (7, 32), (32, 32), (50, 32), (133, 32)]
 
 
-def run_typescript(data: dict) -> list:
+def run_typescript(frames: list, **options) -> list:
     result = subprocess.run(
         ["node", str(HERE / "run_ts_normalizer.mjs")],
-        input=json.dumps(data), capture_output=True, text=True,
+        input=json.dumps({"frames": frames, "options": options}), capture_output=True, text=True,
     )
     if result.returncode != 0:
         raise RuntimeError(f"TypeScript normalizer failed:\n{result.stderr}")
-    return json.loads(result.stdout)
+    output = json.loads(result.stdout)
+    if output["resampled"] != [resample_indices(*case) for case in RESAMPLE_CASES]:
+        raise AssertionError("resampling picks different frames in Python and TypeScript")
+    return output["frames"]
 
 
 def compare(expected: list, actual: list, label: str) -> float:
@@ -47,6 +52,8 @@ def compare(expected: list, actual: list, label: str) -> float:
             if want[key] != got[key]:
                 raise AssertionError(f"{label}: frame {i} {key}: {want[key]} vs {got[key]}")
         for key in VECTORS:
+            if want[key] is None and got[key] is None:
+                continue
             a, b = np.asarray(want[key], float), np.asarray(got[key], float)
             if a.shape != b.shape or not (np.isfinite(a).all() and np.isfinite(b).all()):
                 raise AssertionError(f"{label}: frame {i} {key} has a bad shape or value")
@@ -56,97 +63,103 @@ def compare(expected: list, actual: list, label: str) -> float:
     return worst
 
 
-def check_layouts() -> None:
-    """Every layout is contiguous and starts with the same two hand slots."""
-    layouts = CONFIG["layouts"]
-    active = layouts[CONFIG["activeLayout"]]
-    if active["status"] != "active" or active["keypointCount"] * 3 != HAND_FLOATS * 2:
-        raise AssertionError("activeLayout does not match vector126")
-    for name, layout in layouts.items():
+def check_config() -> None:
+    """The two index maps describe the same physical points, with hands always first."""
+    stage = CONFIG["stageB"]
+    sources = stage["sourceLayouts"]
+    for name, subset in stage["subsets"].items():
         position = 0
-        for segment in layout["segments"]:
-            indices = segment.get("sourceIndices", range(segment["count"]))
-            if segment["start"] != position or len(set(indices)) != segment["count"]:
-                raise AssertionError(f"layout {name}: segment {segment['name']} is inconsistent")
+        for segment in subset["segments"]:
+            if segment["start"] != position:
+                raise AssertionError(f"{name}: segment {segment['name']} is not contiguous")
+            part = slice(position, position + segment["count"])
+            local = [
+                [i - sources[key][segment["name"]] for i in subset[f"{key}_to_subset"][part]]
+                for key in ("legacy543", "browser553")
+            ]
+            if local[0] != local[1] or len(set(local[0])) != segment["count"]:
+                raise AssertionError(f"{name}: {segment['name']} maps to different points")
+            if segment["name"] == "face" and max(local[0]) >= 468:
+                raise AssertionError(f"{name}: uses iris points that legacy data lacks")
             position += segment["count"]
-        if position != layout["keypointCount"]:
-            raise AssertionError(f"layout {name}: keypointCount is not {position}")
-        if layout["segments"][:2] != layouts["hands-v1"]["segments"]:
-            raise AssertionError(f"layout {name}: hand slots moved")
+        if position != subset["keypoints"]:
+            raise AssertionError(f"{name}: keypoints is not {position}")
 
 
-def check_invariants(data: dict) -> None:
+def check_invariants(frames: list) -> None:
     """Properties of the contract that parity alone would not catch."""
-    for frame in data["frames"]:
-        base = normalize_frame(frame["hands"], frame["width"], frame["height"])
-        swapped = normalize_frame(frame["hands"][::-1], frame["width"], frame["height"])
-        if not np.array_equal(base["vector126"], swapped["vector126"]):
+    for frame in frames:
+        reordered = {**frame, "hands": frame["hands"][::-1]}
+        if not np.array_equal(normalize_frame(frame)["vector126"], normalize_frame(reordered)["vector126"]):
             raise AssertionError("detection order changed the hand slots")
-        if frame["hasGlove"] and data["source"] != "mediapipe-live":
-            raise AssertionError("synthetic frame carries glove data")
+        w, h = frame["width"], frame["height"]
         for hand in frame["hands"]:
             # The same hand, re-expressed as if filmed in a frame with swapped dimensions
-            w, h = frame["width"], frame["height"]
             rotated = np.asarray(hand["landmarks"]) * [w / h, h / w, w / h]
             diff = np.abs(normalize_hand(hand["landmarks"], w, h) - normalize_hand(rotated, h, w))
             if not diff.max() < TOLERANCE:
                 raise AssertionError(f"portrait/landscape differ by {diff.max():.3g}")
 
 
-def slot_cases(data: dict) -> dict:
-    """Left/right/both/same-label cases built from one real hand, to cover every slot path."""
-    frame = data["frames"][0]
+def slot_cases(frames: list) -> list:
+    """Left/right/both/same-label cases built from one hand, to cover every slot path."""
+    frame = next(f for f in frames if f["hands"])
     hand = frame["hands"][0]
 
     def variant(*specs):
         out = copy.deepcopy(frame)
-        out["hands"] = []
-        for handedness, score, shift in specs:
-            points = (np.asarray(hand["landmarks"]) * [1 + shift, 1 + shift, 1]).tolist()
-            out["hands"].append({"handedness": handedness, "score": score, "landmarks": points})
+        out["hands"] = [
+            {
+                "handedness": handedness, "score": score,
+                "landmarks": (np.asarray(hand["landmarks"]) * [1 + shift, 1 + shift, 1]).tolist(),
+            }
+            for handedness, score, shift in specs
+        ]
         return out
 
-    cases = [
+    return [
         variant(), variant(("Right", 0.9, 0)), variant(("Left", 0.9, 0)),
         variant(("Left", 0.9, 0), ("Right", 0.8, 0.1)),
         variant(("Left", 0.8, 0), ("Left", 0.9, 0.1)),
         variant(("Right", 0.9, 0), ("Right", 0.9, 0.1)),
     ]
-    return {**data, "frames": cases}
 
 
-def python_output(data: dict) -> list:
-    return [
-        normalize_frame(
-            f["hands"], f["width"], f["height"], data["primaryHand"], data["mirrorLeftToRight"]
-        )
-        for f in data["frames"]
-    ]
+def check_file(data: dict) -> tuple[float, float]:
+    frames = data["frames"]
+    saved = compare(frames, [normalize_frame(f) for f in frames], "saved vectors")
+    check_invariants(frames)
+    everything = frames + slot_cases(frames)
+    current = 0.0
+    for primary, mirror, use_z, subset in itertools.chain(
+        [(None, None, None, None)],
+        zip(("Left", "Right"), (True, False), (True, False), CONFIG["stageB"]["subsets"]),
+    ):
+        options = {"primaryHand": primary, "mirrorToRightHand": mirror, "useZ": use_z, "subset": subset}
+        ours = [normalize_frame(f, primary, mirror, use_z, subset) for f in everything]
+        theirs = run_typescript(everything, **{k: v for k, v in options.items() if v is not None})
+        current = max(current, compare(theirs, ours, f"current TypeScript {options}"))
+    return saved, current
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("files", nargs="*", type=Path, default=[FIXTURE])
-    parser.add_argument("--allow-demo", action="store_true", help="accept demo-synthetic exports")
+    parser.add_argument("--allow-demo", action="store_true", help="accept demo-synthetic takes")
     args = parser.parse_args()
     sources = ["mediapipe-live", "test-fixture"] + ["demo-synthetic"] * args.allow_demo
-    check_layouts()
+    check_config()
 
     failed = False
     for path in args.files:
         try:
-            data = load_export(path, sources)
-            ours = python_output(data)
-            saved = compare(data["frames"], ours, "saved vectors")
-            live = compare(run_typescript(data), ours, "current TypeScript")
-            check_invariants(data)
-            slots = 0.0
-            for mirror in (False, True):
-                cases = {**slot_cases(data), "mirrorLeftToRight": mirror}
-                label = f"slot cases, mirror={mirror}"
-                slots = max(slots, compare(run_typescript(cases), python_output(cases), label))
-            print(f"PASS {path.name}: {len(ours)} {data['source']} frames, max_abs_diff "
-                  f"saved={saved:.2e} current={live:.2e} slots={slots:.2e} (limit {TOLERANCE})")
+            loaded = json.loads(path.read_text())
+            for data in loaded.get("takes", [loaded]):
+                check_take(data, sources, require_consent=False)
+                saved, current = check_file(data)
+                print(f"PASS {path.name} [{data['label']}]: {len(data['frames'])} {data['source']} "
+                      f"frames, max_abs_diff saved={saved:.2e} current={current:.2e} "
+                      f"(limit {TOLERANCE})")
         except (AssertionError, ValueError, RuntimeError, OSError, KeyError) as error:
             failed = True
             print(f"FAIL {path.name}: {error}")

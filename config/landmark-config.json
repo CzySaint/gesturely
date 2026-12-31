@@ -1,62 +1,116 @@
 {
-  "schemaVersion": "2.0.0",
-  "normalizerVersion": "wrist-palm-aspect-v2",
+  "schemaVersion": "3.0.0",
+  "normalizerVersion": "wrist-palm-aspect-v3",
   "language": "asl",
   "dialect": null,
-  "packId": "asl-fingerspelling-v1",
-  "supportedLanguages": ["asl", "ksl"],
+  "packId": "asl-v1",
+  "supportedLanguages": [
+    "asl",
+    "ksl"
+  ],
+  "useZ": false,
+  "parityMaxAbsDiff": 0.00001,
   "hand": {
-    "model": "mediapipe/hand_landmarker/float16/1",
     "landmarkCount": 21,
-    "coordsPerLandmark": 3,
+    "channels": 3,
     "wristIndex": 0,
     "palmIndex": 9,
-    "minPalmLength": 1e-6
+    "minScale": 0.000001
+  },
+  "body": {
+    "leftShoulder": 11,
+    "rightShoulder": 12,
+    "minScale": 0.000001
   },
   "slots": {
-    "order": ["Right", "Left"],
+    "order": [
+      "Left",
+      "Right"
+    ],
     "primaryHand": "Right",
-    "mirrorLeftToRight": false
+    "mirrorToRightHand": false
   },
-  "gloveSlots": 12,
-  "activeLayout": "hands-v1",
-  "layouts": {
-    "hands-v1": {
-      "status": "active",
-      "keypointCount": 42,
-      "segments": [
-        { "name": "rightHand", "start": 0, "count": 21 },
-        { "name": "leftHand", "start": 21, "count": 21 }
-      ]
+  "stageA": {
+    "tracker": "HandLandmarker",
+    "keypoints": 21,
+    "frames": 1,
+    "mirrorToRightHand": true
+  },
+  "stageB": {
+    "tracker": "HolisticLandmarker",
+    "activeSubset": "holistic83",
+    "frames": 32,
+    "sourceLayouts": {
+      "legacy543": {
+        "face": 0,
+        "leftHand": 468,
+        "pose": 489,
+        "rightHand": 522,
+        "total": 543
+      },
+      "browser553": {
+        "face": 0,
+        "pose": 478,
+        "leftHand": 511,
+        "rightHand": 532,
+        "total": 553
+      }
     },
-    "holistic-v1": {
-      "status": "planned",
-      "note": "Hands keep the hands-v1 positions, so Stage B only appends. Indices are for @mediapipe/tasks-vision HolisticLandmarker, not legacy Kaggle Holistic. Pose and face normalization is undecided. Confirm indices on real frames before activating.",
-      "keypointCount": 83,
-      "segments": [
-        { "name": "rightHand", "start": 0, "count": 21 },
-        { "name": "leftHand", "start": 21, "count": 21 },
-        {
-          "name": "pose",
-          "start": 42,
-          "count": 13,
-          "sourceIndices": [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24]
-        },
-        {
-          "name": "faceLipsOuter",
-          "start": 55,
-          "count": 20,
-          "sourceIndices": [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185]
-        },
-        {
-          "name": "faceLocationCues",
-          "start": 75,
-          "count": 8,
-          "sourceIndices": [10, 9, 1, 152, 50, 280, 234, 454],
-          "sourceNames": ["forehead", "betweenBrows", "noseTip", "chin", "cheekA", "cheekB", "faceSideA", "faceSideB"]
-        }
-      ]
+    "subsets": {
+      "holistic83": {
+        "keypoints": 83,
+        "segments": [
+          {
+            "name": "leftHand",
+            "start": 0,
+            "count": 21
+          },
+          {
+            "name": "rightHand",
+            "start": 21,
+            "count": 21
+          },
+          {
+            "name": "pose",
+            "start": 42,
+            "count": 33
+          },
+          {
+            "name": "face",
+            "start": 75,
+            "count": 8
+          }
+        ],
+        "legacy543_to_subset": [468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 483, 484, 485, 486, 487, 488, 522, 523, 524, 525, 526, 527, 528, 529, 530, 531, 532, 533, 534, 535, 536, 537, 538, 539, 540, 541, 542, 489, 490, 491, 492, 493, 494, 495, 496, 497, 498, 499, 500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 515, 516, 517, 518, 519, 520, 521, 10, 9, 1, 152, 50, 280, 234, 454],
+        "browser553_to_subset": [511, 512, 513, 514, 515, 516, 517, 518, 519, 520, 521, 522, 523, 524, 525, 526, 527, 528, 529, 530, 531, 532, 533, 534, 535, 536, 537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552, 478, 479, 480, 481, 482, 483, 484, 485, 486, 487, 488, 489, 490, 491, 492, 493, 494, 495, 496, 497, 498, 499, 500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 10, 9, 1, 152, 50, 280, 234, 454]
+      },
+      "holistic130": {
+        "keypoints": 130,
+        "segments": [
+          {
+            "name": "leftHand",
+            "start": 0,
+            "count": 21
+          },
+          {
+            "name": "rightHand",
+            "start": 21,
+            "count": 21
+          },
+          {
+            "name": "pose",
+            "start": 42,
+            "count": 12
+          },
+          {
+            "name": "face",
+            "start": 54,
+            "count": 76
+          }
+        ],
+        "legacy543_to_subset": [468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 483, 484, 485, 486, 487, 488, 522, 523, 524, 525, 526, 527, 528, 529, 530, 531, 532, 533, 534, 535, 536, 537, 538, 539, 540, 541, 542, 500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511, 0, 13, 14, 17, 37, 39, 40, 61, 78, 80, 81, 82, 84, 87, 88, 91, 95, 146, 178, 181, 185, 191, 267, 269, 270, 291, 308, 310, 311, 312, 314, 317, 318, 321, 324, 375, 402, 405, 409, 415, 1, 2, 98, 327, 249, 263, 362, 373, 374, 380, 381, 382, 384, 385, 386, 387, 388, 390, 398, 466, 7, 33, 133, 144, 145, 153, 154, 155, 157, 158, 159, 160, 161, 163, 173, 246],
+        "browser553_to_subset": [511, 512, 513, 514, 515, 516, 517, 518, 519, 520, 521, 522, 523, 524, 525, 526, 527, 528, 529, 530, 531, 532, 533, 534, 535, 536, 537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552, 489, 490, 491, 492, 493, 494, 495, 496, 497, 498, 499, 500, 0, 13, 14, 17, 37, 39, 40, 61, 78, 80, 81, 82, 84, 87, 88, 91, 95, 146, 178, 181, 185, 191, 267, 269, 270, 291, 308, 310, 311, 312, 314, 317, 318, 321, 324, 375, 402, 405, 409, 415, 1, 2, 98, 327, 249, 263, 362, 373, 374, 380, 381, 382, 384, 385, 386, 387, 388, 390, 398, 466, 7, 33, 133, 144, 145, 153, 154, 155, 157, 158, 159, 160, 161, 163, 173, 246]
+      }
     }
-  },
-  "parityMaxAbsDiff": 1e-5
+  }
 }

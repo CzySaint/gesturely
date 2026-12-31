@@ -1,5 +1,5 @@
-// Runs the real lib/normalizeLandmarks.ts on a /record export (JSON on stdin) and
-// prints its output per frame, so ml/parity_test.py always tests the current TS code.
+// Runs the real lib/normalizeLandmarks.ts on a take (JSON on stdin) and prints its
+// output per frame, so ml/parity_test.py always tests the current TypeScript code.
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
@@ -21,16 +21,21 @@ const mod = new Module(file);
 mod.filename = file;
 mod.paths = Module._nodeModulePaths(dirname(file));
 mod._compile(outputText, file);
+const { normalizeFrame, stageAVector, resampleIndices } = mod.exports;
 
-const data = JSON.parse(readFileSync(0, "utf8"));
-const output = data.frames.map((frame) => {
-  const hands = frame.hands.map((hand) => ({
-    ...hand,
-    landmarks: hand.landmarks.map(([x, y, z]) => ({ x, y, z })),
-  }));
-  return mod.exports.normalizeHandsFrame(hands, frame, {
-    primaryHand: data.primaryHand,
-    mirrorLeftToRight: data.mirrorLeftToRight,
-  });
+const { frames, options } = JSON.parse(readFileSync(0, "utf8"));
+const point = ([x, y, z]) => ({ x, y, z });
+const output = frames.map((frame) => {
+  const normalized = normalizeFrame(
+    {
+      ...frame,
+      hands: frame.hands.map((hand) => ({ ...hand, landmarks: hand.landmarks.map(point) })),
+      pose: frame.pose?.map(point),
+      face: frame.face?.map(point),
+    },
+    options
+  );
+  return { ...normalized, stageA63: stageAVector(normalized) };
 });
-process.stdout.write(JSON.stringify(output));
+const resampled = [[1, 32], [7, 32], [32, 32], [50, 32], [133, 32]].map((a) => resampleIndices(...a));
+process.stdout.write(JSON.stringify({ frames: output, resampled }));

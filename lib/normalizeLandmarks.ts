@@ -6,23 +6,11 @@ export interface LandmarkPoint {
   z: number;
 }
 
-export interface GloveTelemetry {
-  /** Normalized 0..1 finger bend values: [thumb, index, middle, ring, pinky] */
-  flex: [number, number, number, number, number];
-  /** Wrist orientation in degrees */
-  orientation: {
-    pitch: number;
-    roll: number;
-    yaw: number;
-  };
-  connected: boolean;
-  batteryPct?: number;
-}
-
-export type Handedness = "Right" | "Left";
+export type Handedness = "Left" | "Right";
 export type Language = "asl" | "ksl";
-/** Where a frame's landmarks came from. Demo frames must never enter training data. */
-export type FrameSource = "mediapipe-live" | "demo-synthetic";
+/** Where a frame came from. Only "mediapipe-live" may ever be used for training. */
+export type FrameSource = "mediapipe-live" | "demo-synthetic" | "test-fixture";
+export type StageBSubset = keyof typeof config.stageB.subsets;
 
 /** One detected hand, exactly as the tracker reported it (unmirrored image coordinates). */
 export interface HandObservation {
@@ -32,18 +20,23 @@ export interface HandObservation {
   score: number;
 }
 
-export interface NormalizedHandResult {
-  /** 63 wrist-centered, palm-scaled, aspect-corrected floats (21 * [x, y, z]) */
-  vector63: number[];
-  /** Wrist -> middle MCP distance, in units of frame height */
-  palmLength: number;
+/** Raw tracker output for one camera frame. Pose and face exist only in word mode. */
+export interface TrackedFrame {
+  width: number;
+  height: number;
+  timestampMs: number;
+  hands: HandObservation[];
+  pose?: LandmarkPoint[] | null;
+  face?: LandmarkPoint[] | null;
 }
 
-export interface NormalizedFramePayload {
+export interface NormalizedFrame {
   handCount: number;
   width: number;
   height: number;
-  /** [Right hand 63, Left hand 63]. Slots follow handedness, never detection order. */
+  timestampMs: number;
+  useZ: boolean;
+  /** [left hand 63, right hand 63]. Slots follow handedness, never detection order. */
   vector126: number[];
   /** Whether each slot holds a hand. An empty slot is zeros in vector126. */
   slotPresent: [boolean, boolean];
@@ -54,70 +47,71 @@ export interface NormalizedFramePayload {
   /** The active hand: the preferred hand if visible, else the other one */
   primary63: number[];
   primaryHandedness: Handedness | null;
-  /** True only when mirrorLeftToRight was on and primary63 is a flipped left hand */
+  /** True only when mirrorToRightHand was on and primary63 is a flipped left hand */
   primaryMirrored: boolean;
-  /** Real glove telemetry, or null when no glove hardware is connected */
-  glove12: number[] | null;
-  hasGlove: boolean;
-  /** Palm lengths of the hands present, active hand first */
+  /** Wrist-to-middle-knuckle lengths in units of frame height, active hand first */
   palmLengths: number[];
-  timestampMs: number;
+  /** Word-mode features, flattened [keypoints * 3], or null without pose tracking */
+  holistic: number[] | null;
+  /** No glove hardware exists yet, so these never carry data. */
+  hasGlove: false;
+  glove: null;
 }
 
 export const HAND_LANDMARK_COUNT = config.hand.landmarkCount;
-export const FLOATS_PER_HAND = HAND_LANDMARK_COUNT * config.hand.coordsPerLandmark; // 63
-export const TWO_HAND_FLOATS = FLOATS_PER_HAND * 2; // 126
-export const GLOVE_RESERVED_SLOTS = config.gloveSlots;
+export const CHANNELS = config.hand.channels;
+export const FLOATS_PER_HAND = HAND_LANDMARK_COUNT * CHANNELS; // 63
 export const LANGUAGE = config.language as Language;
 /** Regional variant within a language (e.g. a KSL dialect), or null when unspecified */
 export const DIALECT = config.dialect as string | null;
 export const PACK_ID = config.packId;
 
 const SLOT_ORDER = config.slots.order as [Handedness, Handedness];
-const DEFAULT_PRIMARY_HAND = config.slots.primaryHand as Handedness;
 
-const zeroHand = () => new Array<number>(FLOATS_PER_HAND).fill(0);
+type Raw = [number, number, number];
+const toRaw = (pt: LandmarkPoint): Raw => [pt.x, pt.y, pt.z];
+const zeros = (count: number) => new Array<number>(count).fill(0);
 
 /**
- * Wrist-origin, palm-scaled hand vector. Must stay identical to
- * normalize_hand() in ml/normalize.py (checked by ml/parity_test.py).
+ * Centers points on `origin` and divides by `scale`, in units that do not depend on
+ * the frame's shape.
  *
  * MediaPipe divides x by frame width and y by frame height, with z on x's scale.
- * Multiplying x and z by width / height restores equal units, so the same hand
- * gives the same vector in portrait and landscape.
+ * Multiplying x and z by width / height restores equal units, so the same pose gives
+ * the same numbers in portrait and landscape. With useZ off, z is always 0.
  */
+function centerAndScale(points: Raw[], origin: Raw, scale: number, aspect: number, useZ: boolean) {
+  return points.flatMap(([x, y, z]) => [
+    ((x - origin[0]) * aspect) / scale,
+    (y - origin[1]) / scale,
+    useZ ? ((z - origin[2]) * aspect) / scale : 0,
+  ]);
+}
+
+function distance(a: Raw, b: Raw, aspect: number, useZ: boolean): number {
+  return Math.hypot((a[0] - b[0]) * aspect, a[1] - b[1], useZ ? (a[2] - b[2]) * aspect : 0);
+}
+
+function aspectOf(width: number, height: number): number {
+  if (!(width > 0 && height > 0)) {
+    throw new Error(`Normalizing needs real frame dimensions, got ${width}x${height}`);
+  }
+  return width / height;
+}
+
+/** Wrist-origin, palm-scaled hand. Must match normalize_hand() in ml/normalize.py. */
 export function normalizeSingleHand(
   landmarks: LandmarkPoint[],
   width: number,
-  height: number
-): NormalizedHandResult {
-  if (landmarks.length < HAND_LANDMARK_COUNT) {
-    return { vector63: zeroHand(), palmLength: 0 };
-  }
-  if (!(width > 0 && height > 0)) {
-    throw new Error(`normalizeSingleHand needs real frame dimensions, got ${width}x${height}`);
-  }
-
-  const aspect = width / height;
-  const wrist = landmarks[config.hand.wristIndex];
-  const palm = landmarks[config.hand.palmIndex];
-  const palmLength = Math.hypot(
-    (palm.x - wrist.x) * aspect,
-    palm.y - wrist.y,
-    (palm.z - wrist.z) * aspect
-  );
-  const scale = Math.max(palmLength, config.hand.minPalmLength);
-
-  const vector63: number[] = [];
-  for (let i = 0; i < HAND_LANDMARK_COUNT; i++) {
-    const pt = landmarks[i];
-    vector63.push(
-      ((pt.x - wrist.x) * aspect) / scale,
-      (pt.y - wrist.y) / scale,
-      ((pt.z - wrist.z) * aspect) / scale
-    );
-  }
-  return { vector63, palmLength };
+  height: number,
+  useZ: boolean = config.useZ
+): { vector63: number[]; palmLength: number } {
+  const aspect = aspectOf(width, height);
+  const points = landmarks.slice(0, HAND_LANDMARK_COUNT).map(toRaw);
+  const wrist = points[config.hand.wristIndex];
+  const palmLength = distance(points[config.hand.palmIndex], wrist, aspect, useZ);
+  const scale = Math.max(palmLength, config.hand.minScale);
+  return { vector63: centerAndScale(points, wrist, scale, aspect, useZ), palmLength };
 }
 
 /**
@@ -127,121 +121,148 @@ export function normalizeSingleHand(
  * Mirroring other signs can change their direction or location, and so their meaning.
  */
 export function mirrorHand63(vector63: number[]): number[] {
-  return vector63.map((value, i) => (i % 3 === 0 ? -value : value));
-}
-
-/** Packs real glove telemetry into 12 floats. Returns null when no glove is connected. */
-export function packGloveTelemetry(glove?: GloveTelemetry | null): number[] | null {
-  if (!glove?.connected) return null;
-  const packed = [
-    ...glove.flex,
-    glove.orientation.pitch / 180,
-    glove.orientation.roll / 180,
-    glove.orientation.yaw / 180,
-    1,
-    (glove.batteryPct ?? 100) / 100,
-  ];
-  while (packed.length < GLOVE_RESERVED_SLOTS) packed.push(0);
-  return packed;
+  return vector63.map((value, i) => (i % CHANNELS === 0 ? -value : value));
 }
 
 /**
- * Puts hands into fixed [Right, Left] slots. If the tracker gives both hands the
- * same label, the wrist further left in the unmirrored image is taken as the right
- * hand (a signer facing the camera). Scores jitter, so ranking by them would make the
- * hands trade slots between frames. slotConflict records that this guess was needed.
+ * Puts hands into fixed [Left, Right] slots. If the tracker gives both hands the same
+ * label, the wrist further left in the unmirrored image is taken as the right hand (a
+ * signer facing the camera). Scores jitter, so ranking by them would make the hands
+ * trade slots between frames. slotConflict records that this guess was needed.
  */
-function assignSlots(hands: HandObservation[]): {
-  slots: [HandObservation | null, HandObservation | null];
-  conflict: boolean;
-} {
+function assignSlots(hands: HandObservation[]) {
   const ranked = hands
     .filter((hand) => hand.landmarks.length >= HAND_LANDMARK_COUNT)
     .sort((a, b) => b.score - a.score)
     .slice(0, 2);
-  const wristX = (hand: HandObservation) => hand.landmarks[config.hand.wristIndex].x;
   const conflict = ranked.length === 2 && ranked[0].handedness === ranked[1].handedness;
   const slots: [HandObservation | null, HandObservation | null] = [null, null];
   if (conflict) {
-    const [first, second] = ranked.sort((a, b) => wristX(a) - wristX(b));
-    slots[SLOT_ORDER.indexOf("Right")] = first;
-    slots[SLOT_ORDER.indexOf("Left")] = second;
+    const wristX = (hand: HandObservation) => hand.landmarks[config.hand.wristIndex].x;
+    const [imageLeft, imageRight] = ranked.sort((a, b) => wristX(a) - wristX(b));
+    slots[SLOT_ORDER.indexOf("Right")] = imageLeft;
+    slots[SLOT_ORDER.indexOf("Left")] = imageRight;
   } else {
     for (const hand of ranked) slots[SLOT_ORDER.indexOf(hand.handedness)] = hand;
   }
   return { slots, conflict };
 }
 
+const FACE_AND_POSE = Object.fromEntries(
+  Object.entries(config.stageB.subsets).map(([name, subset]) => {
+    const { face, pose } = config.stageB.sourceLayouts.browser553;
+    const indices = (segmentName: string, offset: number) => {
+      const segment = subset.segments.find((s) => s.name === segmentName)!;
+      return subset.browser553_to_subset
+        .slice(segment.start, segment.start + segment.count)
+        .map((index) => index - offset);
+    };
+    return [name, { pose: indices("pose", pose), face: indices("face", face) }];
+  })
+) as Record<StageBSubset, { pose: number[]; face: number[] }>;
+
 /**
- * Normalizes one tracked frame. Must match normalize_frame() in ml/normalize.py.
- *
- * mirrorLeftToRight (off by default) presents an active left hand as a right hand in
- * primary63, so left-handed signers can share a single-hand alphabet model. See the
- * warning on mirrorHand63(). It never touches vector126.
+ * Word-mode features: each hand in its own wrist frame (handshape), then pose and face
+ * centered between the shoulders and scaled by shoulder width (location and movement).
+ * Must match normalize_subset() in ml/normalize.py. Missing groups are zeros.
  */
-export function normalizeHandsFrame(
-  hands: HandObservation[],
-  frame: { width: number; height: number; timestampMs?: number },
-  options: {
-    glove?: GloveTelemetry | null;
-    primaryHand?: Handedness;
-    mirrorLeftToRight?: boolean;
-  } = {}
-): NormalizedFramePayload {
-  const { width, height, timestampMs = Date.now() } = frame;
-  const { slots, conflict } = assignSlots(hands);
-  const normalized = slots.map((hand) =>
-    hand ? normalizeSingleHand(hand.landmarks, width, height) : null
+function normalizeHolistic(
+  vector126: number[],
+  pose: LandmarkPoint[],
+  face: LandmarkPoint[] | null | undefined,
+  aspect: number,
+  useZ: boolean,
+  subset: StageBSubset
+): number[] {
+  const picks = FACE_AND_POSE[subset];
+  const left = toRaw(pose[config.body.leftShoulder]);
+  const right = toRaw(pose[config.body.rightShoulder]);
+  const origin = left.map((value, i) => (value + right[i]) / 2) as Raw;
+  const scale = Math.max(distance(left, right, aspect, useZ), config.body.minScale);
+  const body = (points: Raw[]) => centerAndScale(points, origin, scale, aspect, useZ);
+  return [
+    ...vector126,
+    ...body(picks.pose.map((i) => toRaw(pose[i]))),
+    ...(face?.length ? body(picks.face.map((i) => toRaw(face[i]))) : zeros(picks.face.length * 3)),
+  ];
+}
+
+export interface NormalizeOptions {
+  primaryHand?: Handedness;
+  /** Off by default. See the warning on mirrorHand63(). Only ever changes primary63. */
+  mirrorToRightHand?: boolean;
+  useZ?: boolean;
+  subset?: StageBSubset;
+}
+
+/** Normalizes one tracked frame. Must match normalize_frame() in ml/normalize.py. */
+export function normalizeFrame(
+  frame: TrackedFrame,
+  options: NormalizeOptions = {}
+): NormalizedFrame {
+  const { width, height, timestampMs } = frame;
+  const useZ = options.useZ ?? config.useZ;
+  const { slots, conflict } = assignSlots(frame.hands);
+  const hands = slots.map((hand) =>
+    hand ? normalizeSingleHand(hand.landmarks, width, height, useZ) : null
   );
 
-  const preferred = SLOT_ORDER.indexOf(options.primaryHand ?? DEFAULT_PRIMARY_HAND);
+  const preferred = SLOT_ORDER.indexOf(
+    options.primaryHand ?? (config.slots.primaryHand as Handedness)
+  );
   const active = slots[preferred] ? preferred : 1 - preferred;
-  const active63 = normalized[active]?.vector63 ?? zeroHand();
+  const active63 = hands[active]?.vector63 ?? zeros(FLOATS_PER_HAND);
   const primaryHandedness = slots[active]?.handedness ?? null;
   const primaryMirrored =
-    (options.mirrorLeftToRight ?? config.slots.mirrorLeftToRight) && primaryHandedness === "Left";
-  const glove12 = packGloveTelemetry(options.glove);
+    (options.mirrorToRightHand ?? config.slots.mirrorToRightHand) && primaryHandedness === "Left";
+  const vector126 = hands.flatMap((hand) => hand?.vector63 ?? zeros(FLOATS_PER_HAND));
 
   return {
     handCount: slots.filter(Boolean).length,
     width,
     height,
-    vector126: normalized.flatMap((hand) => hand?.vector63 ?? zeroHand()),
+    timestampMs,
+    useZ,
+    vector126,
     slotPresent: [slots[0] !== null, slots[1] !== null],
     slotHandedness: [slots[0]?.handedness ?? null, slots[1]?.handedness ?? null],
     slotConflict: conflict,
     primary63: primaryMirrored ? mirrorHand63(active63) : active63,
     primaryHandedness,
     primaryMirrored,
-    glove12,
-    hasGlove: glove12 !== null,
-    palmLengths: [normalized[active], normalized[1 - active]].flatMap((hand) =>
+    palmLengths: [hands[active], hands[1 - active]].flatMap((hand) =>
       hand ? [hand.palmLength] : []
     ),
-    timestampMs,
+    holistic: frame.pose?.length
+      ? normalizeHolistic(
+          vector126,
+          frame.pose,
+          frame.face,
+          aspectOf(width, height),
+          useZ,
+          options.subset ?? (config.stageB.activeSubset as StageBSubset)
+        )
+      : null,
+    hasGlove: false,
+    glove: null,
   };
 }
 
 /**
- * Computes approximate finger extension ratios (0 = curled, 1 = extended)
- * from a 63-float normalized hand vector. Useful for both local fallback
- * sign classification and motion-glove telemetry simulation.
+ * Letter-model input. Letters use one hand, so this is the one place where a left hand
+ * is mirrored by default (config.stageA.mirrorToRightHand).
  */
-export function extractFingerExtensions(vector63: number[]): [number, number, number, number, number] {
-  if (vector63.length < FLOATS_PER_HAND) {
-    return [0.5, 0.5, 0.5, 0.5, 0.5];
-  }
+export function stageAVector(frame: NormalizedFrame): number[] {
+  const flip =
+    config.stageA.mirrorToRightHand &&
+    frame.primaryHandedness === "Left" &&
+    !frame.primaryMirrored;
+  return flip ? mirrorHand63(frame.primary63) : frame.primary63;
+}
 
-  const distFromWrist = (idx: number) => {
-    const b = idx * 3;
-    return Math.hypot(vector63[b], vector63[b + 1], vector63[b + 2]);
-  };
-
-  const thumbRatio = Math.min(1, Math.max(0, (distFromWrist(4) - 0.55) / 0.65));
-  const indexRatio = Math.min(1, Math.max(0, (distFromWrist(8) - 0.75) / 1.05));
-  const middleRatio = Math.min(1, Math.max(0, (distFromWrist(12) - 0.75) / 1.15));
-  const ringRatio = Math.min(1, Math.max(0, (distFromWrist(16) - 0.7) / 1.05));
-  const pinkyRatio = Math.min(1, Math.max(0, (distFromWrist(20) - 0.65) / 0.95));
-
-  return [thumbRatio, indexRatio, middleRatio, ringRatio, pinkyRatio];
+/** Picks `length` evenly spaced frame indices. Must match resample_indices() in Python. */
+export function resampleIndices(frameCount: number, length: number): number[] {
+  if (frameCount < 1 || length < 1) return [];
+  const step = length === 1 ? 0 : (frameCount - 1) / (length - 1);
+  return Array.from({ length }, (_, i) => Math.floor(i * step + 0.5));
 }
