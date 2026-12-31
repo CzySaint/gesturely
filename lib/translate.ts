@@ -1,4 +1,5 @@
 import type { Word } from "./composer";
+import { logEvent } from "./eventLog";
 import type { Language } from "./normalizeLandmarks";
 import {
   offlineAnswer,
@@ -6,7 +7,7 @@ import {
   type TranslateRequest,
   type TranslateResponse,
 } from "./translateContract";
-import { onlineVocabulary, type GlossItem } from "./vocabulary";
+import { isPublicSentence, onlineVocabulary, type GlossItem } from "./vocabulary";
 
 type Mode = TranslateRequest["mode"];
 
@@ -19,7 +20,9 @@ export function maskRequest(words: Word[], language: Language, mode: Mode) {
   const hidden: string[] = [];
   const glossCandidates = words.map((word) => {
     const candidates = word.candidates.length ? word.candidates : [{ gloss: word.text, confidence: 1 }];
-    if (!word.spelled && allowed.has(word.text)) {
+    // Typed text marks unknown signs as spelled, but a common word such as MY is not private.
+    const isName = word.spelled && mode === "gloss-to-english";
+    if (!isName && allowed.has(word.text)) {
       // The recognized sign goes first, so index 0 is always the offline answer.
       const ordered = [...candidates].sort((a, b) => Number(b.gloss === word.text) - Number(a.gloss === word.text));
       return ordered.filter(({ gloss }) => allowed.has(gloss)).slice(0, 3);
@@ -32,10 +35,10 @@ export function maskRequest(words: Word[], language: Language, mode: Mode) {
   return { request: { language, mode, glossCandidates } satisfies TranslateRequest, restore };
 }
 
-/** True if every word is a common sign, so the sentence may be sent to the cloud voice. */
-export function isPublic(words: Word[], language: Language): boolean {
+/** True if a sentence may be sent to the cloud voice: common signs only, in everyday words. */
+export function isPublic(words: Word[], sentence: string, language: Language): boolean {
   const allowed = onlineVocabulary(language);
-  return words.length > 0 && words.every((word) => !word.spelled && allowed.has(word.text));
+  return words.every((word) => !word.spelled && allowed.has(word.text)) && isPublicSentence(sentence);
 }
 
 /** Asks the online model, and falls back to the plain word list on any problem. */
@@ -50,9 +53,13 @@ async function send(request: TranslateRequest): Promise<TranslateResponse> {
       body: JSON.stringify(request),
       signal: AbortSignal.timeout(15_000),
     });
+    if (response.status === 429) return offlineAnswer(request, "Too many requests, wait a minute");
     if (!response.ok) throw new Error(String(response.status));
-    return (await response.json()) as TranslateResponse;
+    const answer = (await response.json()) as TranslateResponse;
+    if (answer.source === "offline-fallback") logEvent("translate", `Used the offline word list: ${answer.reason}`);
+    return answer;
   } catch {
+    logEvent("translate", "The online service could not be reached");
     return offlineAnswer(request, "The online service could not be reached");
   }
 }

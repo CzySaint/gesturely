@@ -1,25 +1,12 @@
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
-import { hasGemini, problem, rateLimited, readJson, TTS_MODEL } from "@/lib/server";
-import { mentionsHealth } from "@/lib/vocabulary";
+import { hasGemini, logUpstream, problem, rateLimited, readJson, TTS_MODEL } from "@/lib/server";
+import { isPublicSentence } from "@/lib/vocabulary";
 import { pcmToWav } from "@/lib/wav";
 
 export const runtime = "nodejs";
 
-/**
- * Short plain sentences only. Digits, @ and URLs are refused to keep contact details out.
- * The server cannot recognize a name, so the app itself never sends spelled or taught words
- * here (`isPublic` in lib/translate.ts).
- */
-const requestSchema = z.strictObject({
-  text: z
-    .string()
-    .trim()
-    .min(1)
-    .max(200)
-    .regex(/^[\p{L}\s.,!?'’-]+$/u, "Only plain words are accepted")
-    .refine((text) => !mentionsHealth(text), "Health words are not sent to the cloud voice"),
-});
+const requestSchema = z.strictObject({ text: z.string().trim().min(1).max(200) });
 const VOICE = "Kore";
 
 export async function POST(request: Request) {
@@ -27,7 +14,9 @@ export async function POST(request: Request) {
   const body = await readJson(request, 2_000);
   if ("response" in body) return body.response;
   const parsed = requestSchema.safeParse(body.data);
-  if (!parsed.success) return problem(422, parsed.error.issues[0].message);
+  if (!parsed.success) return problem(400, parsed.error.issues[0].message);
+  // Free-tier text may be used by Google, so names, numbers and health words never get past here.
+  if (!isPublicSentence(parsed.data.text)) return problem(422, "Only everyday words are sent to the cloud voice");
   if (!hasGemini()) return problem(503, "Cloud voice is not configured");
 
   try {
@@ -59,7 +48,8 @@ export async function POST(request: Request) {
     return new Response(isPcm ? pcmToWav(bytes, rate) : bytes, {
       headers: { "Content-Type": isPcm ? "audio/wav" : type, "Cache-Control": "no-store" },
     });
-  } catch {
+  } catch (error) {
+    logUpstream("tts", error);
     return problem(502, "The cloud voice is unavailable");
   }
 }

@@ -1,5 +1,6 @@
 import asl from "../config/prompts/asl-mvp.json";
 import ksl from "../config/prompts/ksl-starter.json";
+import publicWords from "../config/public-words.json";
 import type { Language } from "./normalizeLandmarks";
 
 export interface Prompt {
@@ -14,24 +15,28 @@ export const PROMPTS: Record<Language, Prompt[]> = { asl: asl.prompts, ksl: ksl.
 
 export const isLetter = (gloss: string) => /^[A-Z]$/.test(gloss);
 
+const isShareable = ({ category }: Prompt) => category !== "healthcare" && category !== "alphabet";
+
 /**
- * Words that may be sent to the online language model. Health words are left out:
+ * Sign names that may be sent to the online language model. Health words are left out:
  * a real conversation about symptoms must stay on the device.
  */
 export function onlineVocabulary(language: Language): Set<string> {
-  return new Set(
-    PROMPTS[language]
-      .filter(({ category }) => category !== "healthcare" && category !== "alphabet")
-      .map(({ gloss }) => gloss)
-  );
+  return new Set([...PROMPTS[language].filter(isShareable).map(({ gloss }) => gloss), ...publicWords.glosses]);
 }
 
-/** True if the text contains a health word from any language pack. */
-export function mentionsHealth(text: string): boolean {
-  return (Object.keys(PROMPTS) as Language[]).some((language) => {
-    const health = new Set(PROMPTS[language].filter((p) => p.category === "healthcare").map((p) => p.gloss));
-    return textToGlosses(text, language).some((item) => !item.spelled && health.has(item.text));
-  });
+const SPEAKABLE = new Set([
+  ...publicWords.words,
+  ...[...PROMPTS.asl, ...PROMPTS.ksl].filter(isShareable).flatMap(({ english }) => english.flatMap((e) => e.split(" "))),
+]);
+
+/**
+ * True if every word is on the short list of everyday words. A list of forbidden words could
+ * never cover all names, so a sentence with any other word is spoken by the device instead.
+ */
+export function isPublicSentence(text: string): boolean {
+  const words = text.toLowerCase().replace(/’/g, "'").match(/[^\s.,!?;:"“”]+/g) ?? [];
+  return words.length > 0 && words.every((word) => SPEAKABLE.has(word) || SPEAKABLE.has(word.replace(/'s$/, "")));
 }
 
 const STOPWORDS = new Set(

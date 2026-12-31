@@ -1,3 +1,4 @@
+import { logEvent } from "./eventLog";
 import { KOKORO_MODEL, type VoiceReply, type VoiceRequest } from "./voiceProtocol";
 
 export type VoiceEngine = "device" | "neural" | "cloud";
@@ -81,7 +82,7 @@ export async function speak(text: string, engine: VoiceEngine = "device"): Promi
       return "cloud";
     }
   } catch {
-    // Fall through to the device voice.
+    logEvent("voice", `The ${engine} voice failed, so the device voice was used`);
   }
   if (mine !== turn) return engine;
   if (!("speechSynthesis" in window)) return null;

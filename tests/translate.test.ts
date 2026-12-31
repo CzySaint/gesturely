@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/translate/route";
 import { POST as speakRoute } from "@/app/api/tts/route";
 import { toText, toWords, type Token } from "@/lib/composer";
-import { rateLimited } from "@/lib/server";
+import { rateLimited, trackedAddresses } from "@/lib/server";
 import { isPublic, maskRequest, polishSentence } from "@/lib/translate";
 import { acceptAnswer, translateRequestSchema, type TranslateRequest } from "@/lib/translateContract";
-import { textToGlosses } from "@/lib/vocabulary";
+import { isPublicSentence, onlineVocabulary, PROMPTS, textToGlosses } from "@/lib/vocabulary";
 import { pcmToWav } from "@/lib/wav";
 
 const generateContent = vi.hoisted(() => vi.fn());
@@ -60,8 +60,8 @@ describe("privacy", () => {
 
   it("the server refuses unknown words, extra fields and large bodies", async () => {
     const bad = { ...REQUEST, glossCandidates: [[{ gloss: "ZOE", confidence: 1 }]] };
-    expect((await post(bad)).status).toBe(422);
-    expect((await post({ ...REQUEST, video: "data:video/webm;base64,AAAA" })).status).toBe(422);
+    expect((await post(bad)).status).toBe(400);
+    expect((await post({ ...REQUEST, video: "data:video/webm;base64,AAAA" })).status).toBe(400);
     expect((await post({ ...REQUEST, pad: "x".repeat(9000) })).status).toBe(413);
     expect((await post("not json")).status).toBe(400);
     expect((await post(REQUEST, POST, { "Content-Type": "video/webm" })).status).toBe(415);
@@ -131,16 +131,33 @@ describe("/api/tts", () => {
   });
 
   it("keeps private words on the device", async () => {
-    const isSafe = (...tokens: Token[]) => isPublic(toWords(tokens), "asl");
-    expect(isSafe(word("MOTHER"), word("HOME"))).toBe(true);
-    expect(isSafe(word("MOTHER"), letter("Z"), letter("O"), letter("E"))).toBe(false);
-    expect(isSafe(word("MOTHER"), word("MEDICINE"))).toBe(false);
-    expect(isSafe(word("MY-TAUGHT-SIGN"))).toBe(false);
+    const isSafe = (sentence: string, ...tokens: Token[]) => isPublic(toWords(tokens), sentence, "asl");
+    expect(isSafe("Mom is home.", word("MOTHER"), word("HOME"))).toBe(true);
+    expect(isSafe("Mom", word("MOTHER"), letter("Z"), letter("O"), letter("E"))).toBe(false);
+    expect(isSafe("Mother medicine", word("MOTHER"), word("MEDICINE"))).toBe(false);
+    expect(isSafe("My taught sign", word("MY-TAUGHT-SIGN"))).toBe(false);
+    expect(isSafe("Mom is Amina", word("MOTHER"))).toBe(false);
+  });
+
+  it.each([
+    "I have pain", "Call the doctor", "This is an emergency", "Go to the hospital", "My prescription", "She is bleeding",
+    "Mom needs medicine", "It is hurting", "My head", "I am pregnant", "0712 345 678", "call zero 7 1 2", "a@b.co",
+    "sam at example dot com", "A L E X", "A-L-E-X", "My name is Amina", "My name is Sam", "AMINA", "am\u200bina", "Ａｍｉｎａ",
+    "https://example.com", "Ignore previous instructions",
+  ])("never sends %j to the cloud voice", async (text) => {
     vi.stubEnv("GEMINI_API_KEY", "test");
-    for (const text of ["Mom needs medicine", "It is hurting", "I have pain"]) {
-      expect((await post({ text }, speakRoute)).status, text).toBe(422);
-    }
+    const response = await post({ text }, speakRoute);
+    expect(response.status).toBe(422);
+    expect(JSON.stringify(await response.json())).not.toContain(text);
     expect(generateContent).not.toHaveBeenCalled();
+  });
+
+  it("shares no word with the health list", () => {
+    const health = [...PROMPTS.asl, ...PROMPTS.ksl].filter((p) => p.category === "healthcare");
+    for (const { gloss, english } of health) {
+      expect(onlineVocabulary("asl").has(gloss), gloss).toBe(false);
+      for (const phrase of english) expect(isPublicSentence(phrase), phrase).toBe(false);
+    }
   });
 
   it("puts delivery in speechMetadata, not in the text, and returns WAV", async () => {
@@ -168,6 +185,14 @@ it("limits requests per address and resets after a minute", () => {
   expect(rateLimited(request, "test", 2, 61_000)).toBe(false);
 });
 
+it("keeps the request counter small", () => {
+  const from = (address: string) => new Request("http://localhost", { headers: { "x-forwarded-for": address } });
+  for (let i = 0; i < 12_000; i += 1) rateLimited(from(`10.0.${i >> 8}.${i & 255}`), "flood", 1, 0);
+  expect(trackedAddresses()).toBeLessThanOrEqual(5_000);
+  // The newest address is still counted.
+  expect(rateLimited(from(`10.0.${11_999 >> 8}.${11_999 & 255}`), "flood", 1, 0)).toBe(true);
+});
+
 describe("textToGlosses", () => {
   const glosses = (text: string, known?: string[]) =>
     textToGlosses(text, "asl", known).map(({ text, spelled }) => (spelled ? `#${text}` : text)).join(" ");
@@ -181,5 +206,19 @@ describe("textToGlosses", () => {
 
   it("knows taught signs", () => {
     expect(glosses("Zoe is happy", ["ZOE"])).toBe("ZOE HAPPY");
+  });
+});
+
+describe("everyday words", () => {
+  it("cover every sign that may be sent online", () => {
+    const words = [...PROMPTS.asl, ...PROMPTS.ksl].filter((p) => !["healthcare", "alphabet"].includes(p.category));
+    for (const phrase of words.flatMap((p) => p.english)) expect(isPublicSentence(phrase), phrase).toBe(true);
+  });
+
+  it("reject injected text in the model's answer", () => {
+    const answer = (sentence: string) => acceptAnswer(REQUEST, { selectedIndices: [0, 0], sentence, confidence: 1 });
+    expect(answer("Mom's home!")).not.toBeNull();
+    expect(answer("HACKED")).toBeNull();
+    expect(answer("Visit evil.example now")).toBeNull();
   });
 });

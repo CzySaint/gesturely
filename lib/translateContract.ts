@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { onlineVocabulary } from "./vocabulary";
+import { isPublicSentence, onlineVocabulary } from "./vocabulary";
 
 /**
  * What may be sent to /api/translate. Free-tier Gemini may use submitted text to improve
@@ -56,7 +56,8 @@ export function offlineAnswer({ glossCandidates, mode }: TranslateRequest, reaso
 
 /**
  * Checks that the model stayed within the candidates it was given.
- * gloss-to-english: one candidate index per position, and every placeholder kept.
+ * gloss-to-english: one candidate index per position, every placeholder kept, and only
+ * everyday words, so text injected into the model cannot surface in the app.
  * english-to-gloss: an order of the given positions, from which the sentence is rebuilt.
  */
 export function acceptAnswer(request: TranslateRequest, answer: ModelAnswer): TranslateResponse | null {
@@ -81,5 +82,6 @@ export function acceptAnswer(request: TranslateRequest, answer: ModelAnswer): Tr
     .filter((gloss) => PLACEHOLDER.test(gloss));
   const kept: string[] = answer.sentence.match(/CUSTOM-\d{1,2}/g) ?? [];
   const same = expected.every((name) => kept.includes(name)) && kept.every((name) => expected.includes(name));
-  return same ? { ...answer, source: "gemini" } : null;
+  const everyday = isPublicSentence(answer.sentence.replace(/CUSTOM-\d{1,2}('s)?/g, "it"));
+  return same && everyday ? { ...answer, source: "gemini" } : null;
 }

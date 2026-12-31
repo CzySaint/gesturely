@@ -17,12 +17,22 @@ export function rateLimited(request: Request, route: string, perMinute: number, 
   const key = `${route}:${address}`;
   const entry = hits.get(key);
   if (!entry || entry.resetAt <= now) {
-    if (hits.size >= MAX_TRACKED) hits.clear();
+    hits.delete(key);
+    // A Map keeps insertion order, so the first entry is the oldest.
+    if (hits.size >= MAX_TRACKED) hits.delete(hits.keys().next().value as string);
     hits.set(key, { count: 1, resetAt: now + WINDOW_MS });
     return false;
   }
   entry.count += 1;
   return entry.count > perMinute;
+}
+
+export const trackedAddresses = () => hits.size;
+
+/** Logs only the kind of failure. Error messages can repeat the request, so they are left out. */
+export function logUpstream(route: string, error: unknown): void {
+  const { name = "Error", status = "no status" } = (error ?? {}) as { name?: string; status?: number | string };
+  console.error(`${route}: Gemini request failed (${name}, ${status})`);
 }
 
 export const problem = (status: number, error: string) => NextResponse.json({ error }, { status });

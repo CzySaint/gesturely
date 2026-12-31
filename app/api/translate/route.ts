@@ -1,6 +1,6 @@
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { NextResponse } from "next/server";
-import { hasGemini, LLM_MODEL, problem, rateLimited, readJson } from "@/lib/server";
+import { hasGemini, LLM_MODEL, logUpstream, problem, rateLimited, readJson } from "@/lib/server";
 import {
   acceptAnswer,
   MAX_BODY_BYTES,
@@ -43,7 +43,7 @@ export async function POST(request: Request) {
   const body = await readJson(request, MAX_BODY_BYTES);
   if ("response" in body) return body.response;
   const parsed = translateRequestSchema.safeParse(body.data);
-  if (!parsed.success) return problem(422, parsed.error.issues[0].message);
+  if (!parsed.success) return problem(400, parsed.error.issues[0].message);
   const input = parsed.data;
   if (!hasGemini()) return NextResponse.json(offlineAnswer(input, "No GEMINI_API_KEY is configured"));
 
@@ -64,8 +64,11 @@ export async function POST(request: Request) {
     const answer = modelAnswerSchema.parse(JSON.parse(response.text ?? ""));
     const accepted = acceptAnswer(input, answer);
     return NextResponse.json(accepted ?? offlineAnswer(input, "The model's answer did not match the signs"));
-  } catch {
-    // Details could echo the request, so they are not logged or returned.
-    return NextResponse.json(offlineAnswer(input, "The online model is unavailable"));
+  } catch (error) {
+    logUpstream("translate", error);
+    const busy = (error as { status?: number })?.status === 429;
+    return NextResponse.json(
+      offlineAnswer(input, busy ? "Gemini's free limit was reached" : "The online model is unavailable")
+    );
   }
 }
