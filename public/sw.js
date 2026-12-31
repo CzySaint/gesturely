@@ -1,7 +1,8 @@
 // Offline support. Trackers, WASM and trained models are cached the first time they load.
 // Keep ASSETS in step with ASSET_CACHE in lib/assets.ts.
 const ASSETS = "gesturely-assets-v1";
-const PAGES = "gesturely-pages-v1";
+// The page registers /sw.js?v=<build>, so each release gets its own page cache.
+const PAGES = `gesturely-pages-${new URL(location.href).searchParams.get("v") ?? "dev"}`;
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => {
@@ -15,34 +16,63 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+/** Only this site's own files, and never translation or speech requests. */
+function cacheable(url) {
+  return url.origin === location.origin && !url.pathname.startsWith("/api/") && url.pathname !== "/sw.js";
+}
+const cacheFor = (url) => (url.pathname.startsWith("/vendor/") ? ASSETS : PAGES);
+
+self.addEventListener("message", (event) => {
+  if (event.data?.type !== "keep" || !Array.isArray(event.data.urls)) return;
+  event.waitUntil(
+    Promise.all(
+      [...new Set(event.data.urls)].map(async (address) => {
+        const url = new URL(address);
+        if (!cacheable(url)) return;
+        const cache = await caches.open(cacheFor(url));
+        if (!(await cache.match(url.href))) await cache.add(url.href).catch(() => {});
+      })
+    )
+  );
+});
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
-  // Translation and speech requests are never cached.
-  if (request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/")) return;
+  if (request.method !== "GET" || !cacheable(url)) return;
   // Build files have a content hash in their name, so a cached copy never goes stale.
   event.respondWith(url.pathname.startsWith("/_next/static/") ? cacheFirst(request) : networkFirst(request));
 });
 
 async function cacheFirst(request) {
-  return (await caches.match(request)) ?? store(request, PAGES);
+  return (await caches.match(request)) ?? store(request);
 }
 
 async function networkFirst(request) {
   try {
-    return await store(request, new URL(request.url).pathname.startsWith("/vendor/") ? ASSETS : PAGES);
+    return await store(request);
   } catch (error) {
     const hit = await caches.match(request, { ignoreVary: true });
     if (hit) return hit;
+    if (request.mode === "navigate") return offlinePage();
     throw error;
   }
 }
 
-async function store(request, name) {
+async function store(request) {
   const response = await fetch(request);
   if (response.status === 200) {
     const copy = response.clone();
-    caches.open(name).then((cache) => cache.put(request, copy)).catch(() => {});
+    caches.open(cacheFor(new URL(request.url))).then((cache) => cache.put(request, copy)).catch(() => {});
   }
   return response;
+}
+
+function offlinePage() {
+  const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Offline | Gesturely</title><body style="background:#09090b;color:#f4f4f5;font:16px system-ui;padding:2rem;max-width:32rem">
+<h1 style="font-size:1.25rem">You are offline</h1>
+<p>This page has not been opened on this device before, so it is not saved. Connect once, or go to a page you have used.</p>
+<p><a style="color:#22d3ee" href="/live">Live translator</a> · <a style="color:#22d3ee" href="/">Overview</a></p>`;
+  return new Response(html, { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
