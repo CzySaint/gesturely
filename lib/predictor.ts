@@ -1,86 +1,74 @@
-import { classifyNormalizedVectorLocally } from "./demoSigns";
-import {
-  DIALECT,
-  LANGUAGE,
-  PACK_ID,
-  type Language,
-  type NormalizedFramePayload,
-} from "./normalizeLandmarks";
+import type { Language } from "./normalizeLandmarks";
+
+/** A sequence of normalized frames, flattened in [T, K, C] order. */
+export interface PredictionInput {
+  frames: Float32Array | number[][];
+  shape: [frames: number, keypoints: number, channels: number];
+  language: Language;
+  dialect?: string;
+  /** 1 for real frames, 0 for padding. Length T. */
+  mask?: Uint8Array;
+}
 
 export interface PredictionCandidate {
   gloss: string;
   confidence: number;
 }
 
+export type PredictionSource =
+  | "onnx-local"
+  | "few-shot-local"
+  /** Reserved for old recordings. The finger-extension heuristic has been removed. */
+  | "heuristic-legacy"
+  | "unavailable";
+
 export interface PredictionResult {
-  /** Best first, at most 3 */
+  /** Best first, at most 3. Empty when the model is unavailable or the language differs. */
   candidates: PredictionCandidate[];
-  source: "local" | "api";
-  modelId: string;
-  /** Which language head produced the candidates */
-  language: Language;
-  dialect: string | null;
-  packId: string;
   /**
-   * Unit-length pose-encoder output, independent of the language head. Reserved for
-   * few-shot "Teach a Sign" matching by cosine similarity. Omitted if unavailable.
+   * Unit-length encoder output, shared across language heads. Used for few-shot
+   * "Teach a Sign" matching and for KSL transfer.
    */
   embedding?: number[];
+  source: PredictionSource;
+  /** Measured wall-clock time of this call. 0 when nothing ran. */
+  latencyMs: number;
+  modelVersion: string;
 }
 
 export interface PredictOptions {
-  /** Defaults to the language and dialect in config/landmark-config.json */
-  language?: Language;
-  dialect?: string | null;
+  /** Return the embedding as well as the candidates */
+  withEmbedding?: boolean;
 }
 
 /**
- * The only thing the UI knows about recognition. Implementations take T normalized
- * frames, oldest first, and can be swapped (heuristic, ONNX Runtime Web, remote API)
- * without touching React. ASL and KSL heads can share one pose encoder behind this.
- * If asked for a language outside `languages`, return no candidates: never pass off
- * one language's predictions as another's.
+ * The only thing the UI knows about recognition. If asked for a language it was not
+ * trained on, a predictor returns no candidates: it must never pass off one language's
+ * predictions as another's.
  */
 export interface SignPredictor {
-  readonly modelId: string;
+  readonly modelVersion: string;
   readonly languages: readonly Language[];
-  predict(sequence: NormalizedFramePayload[], options?: PredictOptions): Promise<PredictionResult>;
+  predict(input: PredictionInput, options?: PredictOptions): Promise<PredictionResult>;
+  dispose(): Promise<void>;
 }
 
-/**
- * Finger-extension heuristic that stands in until a trained model exists. It is not
- * a recognizer: it scores 5/26 on this repo's own synthetic letters. It reads only
- * the last frame, so the render loop can call predictSync() directly.
- */
-export class HeuristicPredictor implements SignPredictor {
-  readonly modelId = "heuristic-finger-extension-v0";
-  readonly languages = ["asl"] as const satisfies readonly Language[];
+export const UNAVAILABLE: PredictionResult = {
+  candidates: [],
+  source: "unavailable",
+  latencyMs: 0,
+  modelVersion: "none",
+};
 
-  predictSync(sequence: NormalizedFramePayload[], options: PredictOptions = {}): PredictionResult {
-    const language = options.language ?? LANGUAGE;
-    const supported = this.languages.some((known) => known === language);
-    const frame = sequence.at(-1);
-    const candidates =
-      supported && frame && frame.handCount > 0
-        ? classifyNormalizedVectorLocally(frame.primary63).map(({ label, confidence }) => ({
-            gloss: label,
-            confidence,
-          }))
-        : [];
-    return {
-      candidates,
-      source: "local",
-      modelId: this.modelId,
-      language,
-      dialect: options.dialect ?? (language === LANGUAGE ? DIALECT : null),
-      packId: PACK_ID,
-    };
+/** Checks that a prediction input is self-consistent, and returns its frames flattened. */
+export function flattenInput({ frames, shape, mask }: PredictionInput): Float32Array {
+  const [t, k, c] = shape;
+  const flat = frames instanceof Float32Array ? frames : Float32Array.from(frames.flat());
+  if (flat.length !== t * k * c) {
+    throw new Error(`Prediction input has ${flat.length} values, shape needs ${t * k * c}`);
   }
-
-  async predict(
-    sequence: NormalizedFramePayload[],
-    options?: PredictOptions
-  ): Promise<PredictionResult> {
-    return this.predictSync(sequence, options);
+  if (mask && mask.length !== t) {
+    throw new Error(`Prediction mask has ${mask.length} entries, shape needs ${t}`);
   }
+  return flat;
 }
