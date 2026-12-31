@@ -18,6 +18,7 @@ SLOTS = CONFIG["slots"]
 STAGE_B = CONFIG["stageB"]
 LANDMARKS = HAND["landmarkCount"]
 CHANNELS = HAND["channels"]
+GROUP_SIZES = {"face": 478, "pose": 33, "leftHand": LANDMARKS, "rightHand": LANDMARKS}
 
 
 def _aspect_axes(width, height) -> np.ndarray:
@@ -65,7 +66,9 @@ def normalize_subset(raw, subset: str, width, height, use_z: bool | None = None)
     and scaled by shoulder width. Missing groups become zeros.
     """
     layout = {s["name"]: s for s in STAGE_B["subsets"][subset]["segments"]}
-    raw = np.asarray(raw, dtype=np.float64)
+    raw = np.array(raw, dtype=np.float64)
+    broken_z = np.isfinite(raw[..., :2]).all(axis=-1) & ~np.isfinite(raw[..., 2])
+    raw[broken_z, 2] = 0.0
     out = np.zeros_like(raw)
 
     def block(name):
@@ -75,7 +78,7 @@ def normalize_subset(raw, subset: str, width, height, use_z: bool | None = None)
         hand = raw[:, block(name)]
         ok = np.isfinite(hand[..., :2]).all(axis=(1, 2))
         if ok.any():
-            values = normalize_hand(np.nan_to_num(hand[ok]), width, height, use_z)
+            values = normalize_hand(hand[ok], width, height, use_z)
             out[np.flatnonzero(ok), block(name)] = values.reshape(-1, LANDMARKS, CHANNELS)
 
     points = raw * _aspect_axes(width, height)
@@ -100,11 +103,21 @@ def normalize_subset(raw, subset: str, width, height, use_z: bool | None = None)
     return out
 
 
+def _clean(landmarks, count: int) -> np.ndarray:
+    """Up to `count` points as floats: missing points are NaN and a broken z is 0."""
+    missing = [np.nan] * CHANNELS
+    points = np.array([missing if p is None else p for p in landmarks[:count]], np.float64).reshape(-1, CHANNELS)
+    points[~np.isfinite(points[:, 2]), 2] = 0.0
+    return points
+
+
 def _assign_slots(hands) -> tuple[list, bool]:
     order = SLOTS["order"]
-    ranked = sorted(
-        (h for h in hands if len(h["landmarks"]) >= LANDMARKS), key=lambda h: -h["score"]
-    )[:2]
+    hands = [{**h, "landmarks": _clean(h["landmarks"], LANDMARKS)} for h in hands]
+    # A hand with any broken point counts as missing, so NaN can never reach a model.
+    whole = [h for h in hands if len(h["landmarks"]) == LANDMARKS and np.isfinite(h["landmarks"]).all()]
+    score = {id(h): h["score"] if h["score"] is not None and math.isfinite(h["score"]) else 0 for h in whole}
+    ranked = sorted(whole, key=lambda h: -score[id(h)])[:2]
     slots: list = [None, None]
     conflict = len(ranked) == 2 and ranked[0]["handedness"] == ranked[1]["handedness"]
     if conflict:
@@ -168,11 +181,12 @@ def _raw_subset(frame: dict, slots: list, subset: str) -> np.ndarray:
     full = np.full((offsets["total"], CHANNELS), np.nan)
     groups = {
         "face": frame.get("face"), "pose": frame["pose"],
-        "leftHand": slots[0] and slots[0]["landmarks"],
-        "rightHand": slots[1] and slots[1]["landmarks"],
+        "leftHand": slots[0]["landmarks"] if slots[0] else None,
+        "rightHand": slots[1]["landmarks"] if slots[1] else None,
     }
     for name, points in groups.items():
-        if points:
+        if points is not None and len(points):
+            points = _clean(points, GROUP_SIZES[name])
             full[offsets[name]:offsets[name] + len(points)] = points
     return full[STAGE_B["subsets"][subset]["browser553_to_subset"]]
 

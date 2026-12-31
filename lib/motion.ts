@@ -34,8 +34,9 @@ export class MotionMeter {
         Math.hypot((to[a].x - from[b].x) * aspect, to[a].y - from[b].y);
       const palm = Math.max(distance(0, 9, hand.landmarks), 1e-6);
       const speed = 1000 / (elapsedMs * palm);
-      wrist = Math.max(wrist, distance(0, 0) * speed);
       const total = hand.landmarks.reduce((sum, _, i) => sum + distance(i, i), 0);
+      if (!Number.isFinite(total * speed)) continue; // a broken point
+      wrist = Math.max(wrist, distance(0, 0) * speed);
       energy = Math.max(energy, (total / hand.landmarks.length) * speed);
     }
     return { wrist, energy };

@@ -24,7 +24,8 @@ mod._compile(outputText, file);
 const { normalizeFrame, stageAVector, resampleIndices } = mod.exports;
 
 const { frames, options } = JSON.parse(readFileSync(0, "utf8"));
-const point = ([x, y, z]) => ({ x, y, z });
+// JSON has no NaN or undefined: null stands for a broken number or a missing point.
+const point = (p) => (p ? { x: p[0] ?? NaN, y: p[1] ?? NaN, z: p[2] ?? NaN } : undefined);
 const output = frames.map((frame) => {
   const normalized = normalizeFrame(
     {

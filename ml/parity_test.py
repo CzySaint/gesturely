@@ -125,11 +125,52 @@ def slot_cases(frames: list) -> list:
     ]
 
 
+def torture_cases(frames: list) -> list:
+    """Broken tracker output in every shape: both sides must agree and never return NaN."""
+    base = next(f for f in frames if f["pose"] and f["face"] and len(f["hands"]) == 2)
+    out = [copy.deepcopy(base) for _ in range(2)]  # the same frame twice
+
+    def broken(change):
+        frame = copy.deepcopy(base)
+        change(frame)
+        out.append(frame)
+
+    def put(group, index, value):
+        return lambda f: f[group].__setitem__(index, value)
+
+    def hand(index, value, which=0):
+        return lambda f: f["hands"][which]["landmarks"].__setitem__(index, value)
+
+    x, y, z = base["hands"][0]["landmarks"][5]
+    for value in ([None, y, z], [x, None, z], [x, y, None], None):
+        for which in (0, 1):
+            broken(hand(5, value, which))
+            broken(hand(0, value, which))
+    broken(lambda f: f["hands"].clear())
+    broken(lambda f: f["hands"].pop(0))
+    broken(lambda f: f["hands"].pop(1))
+    broken(lambda f: f["hands"][0]["landmarks"].pop())
+    broken(lambda f: f["hands"][0].update(score=None))
+    broken(lambda f: f["hands"][0].update(landmarks=[[0, 0, 0]] * 21))
+    broken(lambda f: hand(9, list(f["hands"][0]["landmarks"][0]))(f))  # palm length zero
+    for index in (0, 11, 12):
+        for value in ([None, 0.5, 0], [0.5, 0.5, None], None):
+            broken(put("pose", index, value))
+    broken(lambda f: put("pose", 12, list(f["pose"][11]))(f))  # shoulders in one place
+    broken(lambda f: f.update(pose=f["pose"][:20]))
+    broken(lambda f: f.update(pose=[]))
+    broken(lambda f: f.update(face=[]))
+    broken(lambda f: f.update(face=[None] * 478))
+    broken(lambda f: f.update(pose=[[0, 0, 0]] * 33, face=[[0, 0, 0]] * 478))
+    shapes = [(1080, 1920), (1920, 1080), (720, 720), (1, 4000)]
+    return out + [{**copy.deepcopy(f), "width": w, "height": h} for w, h in shapes for f in out]
+
+
 def check_file(data: dict) -> tuple[float, float]:
     frames = data["frames"]
     saved = compare(frames, [normalize_frame(f) for f in frames], "saved vectors")
     check_invariants(frames)
-    everything = frames + slot_cases(frames)
+    everything = frames + slot_cases(frames) + (torture_cases(frames) if data["source"] == "test-fixture" else [])
     current = 0.0
     for primary, mirror, use_z, subset in itertools.chain(
         [(None, None, None, None)],

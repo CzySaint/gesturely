@@ -69,7 +69,14 @@ export const PACK_ID = config.packId;
 const SLOT_ORDER = config.slots.order as [Handedness, Handedness];
 
 type Raw = [number, number, number];
-const toRaw = (pt: LandmarkPoint): Raw => [pt.x, pt.y, pt.z];
+const toRaw = (pt: LandmarkPoint | undefined): Raw => [
+  pt?.x ?? NaN,
+  pt?.y ?? NaN,
+  Number.isFinite(pt?.z) ? pt!.z : 0,
+];
+/** A group with any broken point counts as missing, so NaN can never reach a model. */
+const usable = (points: Raw[]) => points.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
+const scoreOf = ({ score }: HandObservation) => (Number.isFinite(score) ? score : 0);
 const zeros = (count: number) => new Array<number>(count).fill(0);
 
 /**
@@ -132,8 +139,11 @@ export function mirrorHand63(vector63: number[]): number[] {
  */
 function assignSlots(hands: HandObservation[]) {
   const ranked = hands
-    .filter((hand) => hand.landmarks.length >= HAND_LANDMARK_COUNT)
-    .sort((a, b) => b.score - a.score)
+    .filter(({ landmarks }) => {
+      const points = Array.from(landmarks.slice(0, HAND_LANDMARK_COUNT), toRaw);
+      return points.length === HAND_LANDMARK_COUNT && usable(points);
+    })
+    .sort((a, b) => scoreOf(b) - scoreOf(a))
     .slice(0, 2);
   const conflict = ranked.length === 2 && ranked[0].handedness === ranked[1].handedness;
   const slots: [HandObservation | null, HandObservation | null] = [null, null];
@@ -179,7 +189,8 @@ function normalizeHolistic(
   const right = toRaw(pose[config.body.rightShoulder]);
   const origin = left.map((value, i) => (value + right[i]) / 2) as Raw;
   const scale = Math.max(distance(left, right, aspect, useZ), config.body.minScale);
-  const body = (points: Raw[]) => centerAndScale(points, origin, scale, aspect, useZ);
+  const body = (points: Raw[]) =>
+    usable([left, right, ...points]) ? centerAndScale(points, origin, scale, aspect, useZ) : zeros(points.length * 3);
   return [
     ...vector126,
     ...body(picks.pose.map((i) => toRaw(pose[i]))),

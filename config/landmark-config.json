@@ -1,6 +1,6 @@
 {
   "schemaVersion": "3.0.0",
-  "normalizerVersion": "wrist-palm-aspect-v3",
+  "normalizerVersion": "wrist-palm-aspect-v4",
   "language": "asl",
   "dialect": null,
   "packId": "asl-v1",
