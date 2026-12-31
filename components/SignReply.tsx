@@ -24,7 +24,7 @@ type RecognitionWindow = Window & {
 };
 
 interface Step {
-  /** What to show under the picture */
+  /** The sign, or one letter of a spelled word */
   caption: string;
   /** null means nobody has recorded this one yet */
   clip: Clip | null;
@@ -160,9 +160,14 @@ export function SignReply({ language }: { language: Language }) {
         {!step?.clip && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center">
             <span className="font-mono text-6xl font-bold text-zinc-300">{step?.caption}</span>
+            {step && (
+              <span className="rounded border border-amber-400/40 px-2 py-0.5 text-[11px] text-amber-300">
+                Reference clip missing — schematic preview
+              </span>
+            )}
             <span className="text-xs text-zinc-500">
               {step
-                ? "No recording of this yet, so only its name is shown"
+                ? "This shows which letter to spell, not how the hand looks"
                 : steps.length
                   ? "Done"
                   : "Plays real recordings of signers. Nothing is generated."}

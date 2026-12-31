@@ -20,9 +20,9 @@ export const taughtSignSchema = z.object({
   gloss: z.string().trim().min(1).max(40),
   language: z.enum(["asl", "ksl"]),
   dialect: z.string().max(60).nullable(),
-  /** Which descriptor or encoder made the vectors */
+  /** Which descriptor or encoder made the vectors. Values are near 1, and a huge one would break matching. */
   descriptor: z.string().max(120),
-  examples: z.array(z.array(z.number().finite()).min(8).max(1024)).min(1).max(50),
+  examples: z.array(z.array(z.number().min(-1000).max(1000)).min(8).max(1024)).min(1).max(50),
   createdAt: z.string().max(40),
 });
 export type TaughtSign = z.infer<typeof taughtSignSchema>;
@@ -199,12 +199,18 @@ const SETTINGS_KEY = "gesturely-match-settings";
 
 export function loadMatchSettings(): MatchSettings {
   try {
-    return { ...DEFAULT_MATCH, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") };
+    const range = z.number().min(0).max(1);
+    const saved = z.object({ minSimilarity: range, minMargin: range });
+    return saved.parse(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null"));
   } catch {
     return DEFAULT_MATCH;
   }
 }
 
 export function saveMatchSettings(settings: MatchSettings): void {
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // Storage is blocked. The settings still apply until the page closes.
+  }
 }

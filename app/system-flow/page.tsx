@@ -9,19 +9,21 @@ import { ModeToggle } from "@/components/ModeToggle";
 import { ErrorNote, formatFps, formatMs, StatusBadge } from "@/components/Status";
 import { CARD, PRIMARY } from "@/components/ui";
 import { toText, type Token } from "@/lib/composer";
+import { useHealth } from "@/lib/health";
 import { useGestureTracker, type TrackerMode } from "@/lib/useGestureTracker";
 import { useRecognizer } from "@/lib/useRecognizer";
 
-type Tag = "Live" | "Simulated" | "Idle" | "Not trained yet";
+type Tag = "Live" | "Simulated" | "Idle" | "Not trained yet" | "Ready" | "Offline word list";
 interface StepData extends Record<string, unknown> {
   title: string;
   metric: string;
   detail: string;
   tag: Tag;
 }
+const GOOD: Tag[] = ["Live", "Ready"];
 
 function StepNode({ data }: NodeProps<Node<StepData>>) {
-  const live = data.tag === "Live";
+  const live = GOOD.includes(data.tag);
   return (
     <div className={`w-56 rounded-xl border bg-zinc-950 p-3.5 ${live ? "border-emerald-400/50" : "border-zinc-700"}`}>
       <Handle type="target" position={Position.Left} className="!h-2.5 !w-2.5 !bg-cyan-400" />
@@ -34,7 +36,7 @@ function StepNode({ data }: NodeProps<Node<StepData>>) {
   );
 }
 const NODE_TYPES = { step: StepNode };
-const STEP_IDS = ["capture", "normalize", "recognize", "commit", "output"];
+const STEP_IDS = ["camera", "worker", "normalize", "recognize", "commit", "translate", "voice"];
 
 export default function SystemFlowPage() {
   const [tokens, setTokens] = useState<Token[]>([]);
@@ -42,7 +44,8 @@ export default function SystemFlowPage() {
   const recognizer = useRecognizer({ stage: "letters", onToken });
   const tracker = useGestureTracker({ initialMode: "demo", onPacket: recognizer.push });
   const { trackingState, cameraActive, telemetry, packet } = tracker;
-  const { model, result, commit } = recognizer;
+  const { model, result, commit, signs } = recognizer;
+  const health = useHealth();
   const demo = trackingState === "demo";
   const tracking = trackingState === "tracking";
   const modelReady = model.status === "ready";
@@ -53,38 +56,50 @@ export default function SystemFlowPage() {
     const recognizing: Tag = demo ? "Simulated" : !modelReady ? "Not trained yet" : tracking ? "Live" : "Idle";
     const steps: StepData[] = [
       {
-        title: "Capture",
+        title: "Browser camera",
+        metric: tracking && telemetry.cameraFps !== null ? `${telemetry.cameraFps.toFixed(0)} FPS` : demo ? "Not used in demo" : "—",
+        detail: "Video stays in this browser. It is never saved or uploaded.",
+        tag: seen,
+      },
+      {
+        title: "MediaPipe worker",
         metric: tracking ? `${formatFps(telemetry)} · ${formatMs(telemetry.detectMs)}` : demo ? "Scripted frames" : "—",
-        detail: "MediaPipe finds hand points in a background worker, on this device",
+        detail: "Finds hand points off the main thread, on the GPU or, if that fails, the CPU",
         tag: seen,
       },
       {
-        title: "Normalization",
+        title: "Normalizer",
         metric: packet ? `${packet.normalized.vector126.length} values · hands: ${packet.normalized.handCount}` : "—",
-        detail: "Moves the wrist to zero and scales by palm size, with fixed left and right slots",
+        detail: "Corrects for the frame's shape, moves the wrist to zero and scales by palm size",
         tag: seen,
       },
       {
-        title: "On-device model",
-        metric: demo ? "Skipped in demo" : modelReady ? `${result.candidates[0]?.gloss ?? "—"} · ${formatMs(result.latencyMs || null)}` : "—",
-        detail: "ONNX Runtime Web runs the trained model in the browser. No server or database is involved.",
+        title: "Recognizer",
+        metric: demo ? "Skipped in demo" : modelReady ? `${result.candidates[0]?.gloss ?? "—"} · ${formatMs(result.latencyMs || null)}` : `${signs.length} taught signs`,
+        detail: "ONNX Runtime Web runs the letter and sign models. Signs you taught are compared with saved examples.",
         tag: recognizing,
       },
       {
         title: "Commit",
         metric: demo ? "Skipped in demo" : modelReady ? `${commit.state} ${(commit.progress * 100).toFixed(0)}%` : "—",
-        detail: "Types a letter once it is held still, and handles double letters",
+        detail: "Types a letter once it is held still, handles double letters, and splits signs at pauses",
         tag: recognizing,
       },
       {
-        title: "Output",
+        title: "/api/translate",
+        metric: health?.translate.model ?? "No online model",
+        detail: "Optional. Sends common sign names only, to Gemini's free tier. Without it, words are joined on the device.",
+        tag: health?.translate.online ? "Ready" : "Offline word list",
+      },
+      {
+        title: "Voice and text",
         metric: text || "—",
-        detail: "Text, speech, and replies played from recorded signs",
+        detail: `Device voice by default. Kokoro runs on the device; ${health?.tts.model ?? "Gemini speech"} is optional.`,
         tag: text ? seen : "Idle",
       },
     ];
-    return steps.map((data, i) => ({ id: STEP_IDS[i], type: "step", position: { x: i * 265, y: i % 2 ? 20 : 110 }, data }));
-  }, [commit, demo, modelReady, packet, result, telemetry, text, tracking]);
+    return steps.map((data, i) => ({ id: STEP_IDS[i], type: "step", position: { x: (i % 4) * 270, y: i < 4 ? 0 : 230 }, data }));
+  }, [commit, demo, health, modelReady, packet, result, signs, telemetry, text, tracking]);
 
   const edges = useMemo<Edge[]>(
     () =>
@@ -92,7 +107,7 @@ export default function SystemFlowPage() {
         id: `${STEP_IDS[i]}-${target}`,
         source: STEP_IDS[i],
         target,
-        animated: demo || (tracking && (i === 0 || modelReady)),
+        animated: demo || (tracking && (i < 2 || modelReady)),
         style: { stroke: "#22d3ee", strokeWidth: 2 },
       })),
     [demo, modelReady, tracking]
@@ -109,7 +124,7 @@ export default function SystemFlowPage() {
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-semibold text-zinc-100">System flow</h1>
-          <p className="text-xs text-zinc-400">What each step is doing right now. Everything runs in this browser.</p>
+          <p className="text-xs text-zinc-400">What each step is doing right now. Everything runs in this browser except the optional online step.</p>
         </div>
         <div className="flex items-center gap-2">
           <ModeToggle mode={tracker.mode} onChange={changeMode} />
@@ -139,6 +154,10 @@ export default function SystemFlowPage() {
         <aside className={`${CARD} space-y-3 self-start`}>
           <StatusBadge tracking={trackingState} model={model} telemetry={telemetry} />
           <CameraView tracker={tracker} mirrored={cameraActive} className="aspect-[4/3]" />
+          <p className="text-xs leading-relaxed text-zinc-400">
+            There is no server database. Recordings and taught signs are kept in this browser
+            (IndexedDB). A shared database is a possible later step.
+          </p>
         </aside>
       </div>
     </main>

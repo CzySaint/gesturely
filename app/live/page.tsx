@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, Camera, CameraOff, Lock, MessageSquare, SwitchCamera } from "lucide-react";
+import { ArrowLeft, Camera, CameraOff, FlipHorizontal2, Lock, MessageSquare, SwitchCamera, WifiOff } from "lucide-react";
 import { CameraView } from "@/components/CameraView";
 import { Composer } from "@/components/Composer";
 import { ModeToggle, Toggle } from "@/components/ModeToggle";
@@ -10,8 +10,11 @@ import { ResultCard } from "@/components/ResultCard";
 import { SignReply } from "@/components/SignReply";
 import { ErrorNote, formatFps, ModelNotice, StatusBadge } from "@/components/Status";
 import { PRIMARY, SECONDARY } from "@/components/ui";
-import type { Token } from "@/lib/composer";
+import { publishCaption } from "@/lib/captionChannel";
+import { toText, type Token } from "@/lib/composer";
 import { DEFAULT_MATCH, loadMatchSettings } from "@/lib/fewShot";
+import { useOffline } from "@/lib/health";
+import type { Language } from "@/lib/normalizeLandmarks";
 import type { StageName } from "@/lib/tracking";
 import { useGestureTracker, type TrackerMode } from "@/lib/useGestureTracker";
 import { useRecognizer } from "@/lib/useRecognizer";
@@ -22,7 +25,11 @@ const MAX_TOKENS = 60;
 export default function LivePage() {
   const [stage, setStage] = useState<StageName>("letters");
   const [tokens, setTokens] = useState<Token[]>([]);
+  const [language, setLanguage] = useState<Language>("asl");
+  const [mirror, setMirror] = useState<boolean | null>(null);
+  const [matchTaught, setMatchTaught] = useState(true);
   const [showReply, setShowReply] = useState(false);
+  const offline = useOffline();
   const [matchSettings, setMatchSettings] = useState(DEFAULT_MATCH);
   useEffect(() => setMatchSettings(loadMatchSettings()), []);
 
@@ -30,11 +37,27 @@ export default function LivePage() {
     (token: Token) => setTokens((previous) => [...previous, token].slice(-MAX_TOKENS)),
     []
   );
-  const recognizer = useRecognizer({ stage, matchSettings, onToken });
+  const recognizer = useRecognizer({ stage, language, matchSettings, matchTaught, onToken });
   const tracker = useGestureTracker({ facingMode: "environment", stage, onPacket: recognizer.push });
   const { trackingState, cameraActive, cameraFacing, telemetry, packet } = tracker;
   const wakeLocked = useWakeLock(cameraActive);
   const demo = trackingState === "demo";
+  // A front camera is mirrored like a mirror unless someone chooses otherwise.
+  const mirrored = cameraActive && (mirror ?? cameraFacing === "user");
+  const taught = recognizer.signs.filter((sign) => sign.language === language).length;
+
+  // The glasses concept page can show this text. The scripted demo is not a translation.
+  useEffect(() => {
+    if (!demo) publishCaption(toText(tokens));
+  }, [demo, tokens]);
+
+  /** Signs from one language must never mix with another. KSL has no letter model. */
+  const changeLanguage = (next: Language) => {
+    setTokens([]);
+    setLanguage(next);
+    if (next === "ksl") setStage("words");
+    if (demo) tracker.setMode("live");
+  };
 
   /** Demo text must never stay on screen next to live results. */
   const changeMode = (next: TrackerMode) => {
@@ -59,27 +82,38 @@ export default function LivePage() {
             <ArrowLeft className="h-4 w-4" />
           </Link>
           <h1 className="text-sm font-semibold text-zinc-100">Gesturely Live</h1>
-          <span title="A KSL pack is planned" className="rounded border border-zinc-700 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
-            ASL
-          </span>
+          {offline && (
+            <span role="status" className="inline-flex items-center gap-1 rounded border border-amber-400/40 px-1.5 py-0.5 text-[11px] text-amber-300">
+              <WifiOff className="h-3 w-3" /> Offline
+            </span>
+          )}
           {wakeLocked && <Lock className="h-3 w-3 text-emerald-300" aria-label="Screen stays on" />}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Toggle
+            label="Sign language"
+            value={language}
+            onChange={changeLanguage}
+            options={[
+              { value: "asl", label: "ASL" },
+              { value: "ksl", label: "KSL (taught)" },
+            ]}
+          />
           <Toggle
             label="What to recognize"
             value={stage}
             onChange={setStage}
             options={[
-              { value: "letters", label: "Letters" },
+              ...(language === "asl" ? [{ value: "letters" as const, label: "Letters" }] : []),
               { value: "words", label: "Signs" },
             ]}
           />
-          <ModeToggle mode={tracker.mode} onChange={changeMode} />
+          {language === "asl" && <ModeToggle mode={tracker.mode} onChange={changeMode} />}
         </div>
       </header>
 
       <div className="grid flex-1 gap-3 p-3 md:grid-cols-[1.35fr_0.95fr] md:p-5">
-        <CameraView tracker={tracker} mirrored={cameraActive && cameraFacing === "user"} className="min-h-[46dvh] md:min-h-[68vh]">
+        <CameraView tracker={tracker} mirrored={mirrored} className="min-h-[46dvh] md:min-h-[68vh]">
           <div className="pointer-events-none absolute inset-x-3 top-3 flex items-start justify-between gap-2">
             <StatusBadge tracking={trackingState} model={recognizer.model} telemetry={telemetry} />
             {cameraActive && (
@@ -114,6 +148,11 @@ export default function LivePage() {
                   <SwitchCamera className="h-4 w-4" />
                 </button>
               )}
+              {cameraActive && (
+                <button type="button" aria-pressed={mirrored} aria-label="Mirror the picture" onClick={() => setMirror(!mirrored)} className={SECONDARY}>
+                  <FlipHorizontal2 className="h-4 w-4" />
+                </button>
+              )}
               {cameraActive && stage === "words" && (
                 <button
                   type="button"
@@ -132,17 +171,31 @@ export default function LivePage() {
 
         <section className="flex flex-col gap-3">
           <ErrorNote message={tracker.cameraError} />
-          {!demo && <ModelNotice model={recognizer.model} />}
+          {language === "ksl" ? (
+            <p className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3.5 py-2.5 text-xs leading-relaxed text-amber-200">
+              There is no Kenyan Sign Language model yet. Only KSL signs you taught in this browser
+              are recognized. A pack made with fluent KSL signers is planned.
+            </p>
+          ) : (
+            !demo && <ModelNotice model={recognizer.model} />
+          )}
           <ResultCard result={recognizer.result} demoLetter={packet?.demoLetter ?? null} />
           {!demo && (
             <p className="px-1 text-xs text-zinc-400">
               {stage === "letters"
-                ? "Hold each letter still. For double letters, bounce or slide your hand."
+                ? "Hold each letter still. For double letters, bounce or slide your hand. J and Z are drawn in the air, so the letter reader cannot see them yet."
                 : "Make one sign, then pause. Keep your head, shoulders and hands in view."}
             </p>
           )}
-          <Composer tokens={tokens} setTokens={setTokens} language="asl" demo={demo} onClear={recognizer.reset} />
-          {showReply && <SignReply language="asl" />}
+          {!demo && stage === "words" && (
+            <label className="flex items-center gap-2 px-1 text-xs text-zinc-300">
+              <input type="checkbox" checked={matchTaught} onChange={(event) => setMatchTaught(event.target.checked)} className="accent-cyan-400" />
+              Recognize signs I taught ({taught})
+              <Link href="/record?tab=teach" className="text-cyan-400 underline-offset-2 hover:underline">Teach a sign</Link>
+            </label>
+          )}
+          <Composer tokens={tokens} setTokens={setTokens} language={language} demo={demo} onClear={recognizer.reset} />
+          {showReply && <SignReply key={language} language={language} />}
         </section>
       </div>
     </main>

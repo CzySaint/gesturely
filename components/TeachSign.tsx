@@ -6,7 +6,7 @@ import { CameraView } from "@/components/CameraView";
 import { ResultCard } from "@/components/ResultCard";
 import { ErrorNote, StatusBadge } from "@/components/Status";
 import { CARD, DANGER, download, FIELD, PRIMARY, SECONDARY } from "@/components/ui";
-import { deleteSign, saveSign } from "@/lib/db";
+import { deleteSign, saveSign, saveSigns } from "@/lib/db";
 import {
   DEFAULT_MATCH,
   exportPack,
@@ -16,6 +16,7 @@ import {
   saveMatchSettings,
   type MatchSettings,
 } from "@/lib/fewShot";
+import type { Language } from "@/lib/normalizeLandmarks";
 import type { SignDescription } from "@/lib/recognition";
 import type { TrackerPacket } from "@/lib/tracking";
 import { useGestureTracker } from "@/lib/useGestureTracker";
@@ -28,13 +29,15 @@ const MAX_PACK_BYTES = 20_000_000;
 /** Teach a sign from a few recordings. Everything stays in this browser. */
 export function TeachSign() {
   const [gloss, setGloss] = useState("");
+  const [language, setLanguage] = useState<Language>("asl");
+  const [dialect, setDialect] = useState("");
   const [examples, setExamples] = useState<SignDescription[]>([]);
   const [settings, setSettings] = useState<MatchSettings>(DEFAULT_MATCH);
   const [note, setNote] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => setSettings(loadMatchSettings()), []);
 
-  const recognizer = useRecognizer({ stage: "words", matchSettings: settings });
+  const recognizer = useRecognizer({ stage: "words", language, matchSettings: settings });
   const handler = useRef<(packet: TrackerPacket) => void>(() => {});
   const tracker = useGestureTracker({ stage: "words", onPacket: (packet) => handler.current(packet) });
   const { trackingState, cameraActive, cameraFacing } = tracker;
@@ -62,8 +65,8 @@ export function TeachSign() {
       await saveSign({
         id: crypto.randomUUID(),
         gloss: name,
-        language: "asl",
-        dialect: null,
+        language,
+        dialect: dialect.trim() || null,
         descriptor: examples[0].descriptor,
         examples: examples.map(({ vector }) => vector),
         createdAt: new Date().toISOString(),
@@ -73,7 +76,7 @@ export function TeachSign() {
       setNote(`Saved ${name}. Sign it now to test it.`);
       await refreshSigns();
     } catch {
-      setNote("This browser is blocking local storage, so signs cannot be saved.");
+      setNote("The sign could not be saved: this browser is blocking local storage or it is full.");
     }
   };
 
@@ -83,7 +86,9 @@ export function TeachSign() {
       if (file.size > MAX_PACK_BYTES) throw new Error("This file is too large to be a sign pack.");
       const imported = importPack(await file.text());
       // New ids, so an import never overwrites signs already here.
-      for (const sign of imported) await saveSign({ ...sign, id: crypto.randomUUID() });
+      await saveSigns(imported.map((sign) => ({ ...sign, id: crypto.randomUUID() }))).catch(() => {
+        throw new Error("Nothing was imported: this browser is blocking local storage or it is full.");
+      });
       setNote(`Imported ${imported.length} signs.`);
       await refreshSigns();
     } catch (error) {
@@ -136,7 +141,7 @@ export function TeachSign() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-zinc-100">Teach a sign</h2>
             <span className="rounded border border-amber-400/40 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
-              Few-Shot Custom (Unbenchmarked)
+              Experimental: few-shot, not benchmarked
             </span>
           </div>
           <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
@@ -145,6 +150,22 @@ export function TeachSign() {
               ? " Signs are compared using the trained model."
               : " No trained model is loaded, so signs are compared by hand shape and movement (experimental)."}
           </p>
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <select
+              value={language}
+              aria-label="Sign language"
+              className={FIELD}
+              disabled={teaching}
+              onChange={(event) => {
+                setLanguage(event.target.value as Language);
+                setExamples([]);
+              }}
+            >
+              <option value="asl">ASL</option>
+              <option value="ksl">KSL</option>
+            </select>
+            <input value={dialect} onChange={(event) => setDialect(event.target.value)} maxLength={60} placeholder="Region or dialect" aria-label="Region or dialect" className={FIELD} />
+          </div>
           <input value={gloss} onChange={(event) => setGloss(event.target.value)} maxLength={30} placeholder="Name of the sign" aria-label="Name of the sign" className={`mt-3 ${FIELD}`} />
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <button
@@ -176,7 +197,7 @@ export function TeachSign() {
           <ul className="mt-2 space-y-1.5 text-sm text-zinc-200">
             {signs.map((sign) => (
               <li key={sign.id} className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5">
-                <span className="break-all">{sign.gloss} <span className="text-xs text-zinc-500">{sign.examples.length} examples</span></span>
+                <span className="break-all">{sign.gloss} <span className="text-xs text-zinc-500">{sign.language.toUpperCase()}{sign.dialect ? ` · ${sign.dialect}` : ""} · {sign.examples.length} examples</span></span>
                 <button type="button" aria-label={`Delete ${sign.gloss}`} className="text-zinc-500 hover:text-rose-300" onClick={() => void deleteSign(sign.id).then(refreshSigns)}>
                   <Trash2 className="h-4 w-4" />
                 </button>

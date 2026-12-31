@@ -12,9 +12,9 @@ export function ResultCard({ result, demoLetter }: { result: PredictionResult; d
         <h2 className="text-sm font-semibold text-zinc-100">Recognized</h2>
         <span className="rounded border border-zinc-700 px-1.5 py-0.5 text-right font-mono text-[10px] text-zinc-300">
           {demoLetter
-            ? "Hardware simulation"
+            ? "Demo simulation"
             : fewShot
-              ? "Few-Shot Custom (Unbenchmarked)"
+              ? "Custom sign, not benchmarked"
               : result.source === "onnx-local"
                 ? `On-device model · ${formatMs(result.latencyMs)}`
                 : "No model result"}

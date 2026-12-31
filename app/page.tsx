@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Activity, ArrowUpRight, Camera, Cpu, Database, Glasses, LayoutPanelLeft, QrCode, Radio } from "lucide-react";
+import { OnlineStatus } from "@/components/OnlineStatus";
 import metrics from "@/config/metrics.json";
 
 const LAYERS = [
@@ -9,7 +10,7 @@ const LAYERS = [
     icon: Cpu,
     accent: "border-cyan-400/30 text-cyan-300",
     description:
-      "Tracks hands, face and body in the browser, turns them into size-independent numbers, and runs the recognition model on the device.",
+      "Tracks hands, face and body in the browser, turns them into size-independent numbers, and recognizes signs on the device once a model is trained.",
   },
   {
     title: "Glasses for parents",
@@ -41,7 +42,17 @@ const PAGES = [
 const STAGES = [
   { name: "Letters (A–Z)", result: metrics.letters },
   { name: "Signs (words)", result: metrics.words },
-] as { name: string; result: { macroF1: number; signers: number } | null }[];
+] as {
+  name: string;
+  result: { macroF1: number; signers: number; classes: number; onnxBytes: number } | null;
+}[];
+
+const DATA = [
+  { name: "PopSign / Google Isolated Sign Language Recognition (asl-signs)", license: "CC BY 4.0", use: "Planned for ASL signs", trained: metrics.words },
+  { name: "Google ASL Fingerspelling Recognition", license: "CC BY 4.0", use: "Planned for ASL letters", trained: metrics.letters },
+  { name: "KSL Word Based Pose Dataset, Maina et al. (Zenodo 10.5281/zenodo.14974973)", license: "CC BY 4.0", use: "Not used: it has body points but no hands", trained: null },
+  { name: "Task Mate Kenyan Sign Language challenge", license: "License not confirmed", use: "Not used", trained: null },
+];
 
 export default function HomePage() {
   return (
@@ -55,8 +66,8 @@ export default function HomePage() {
             </h1>
             <p className="mt-4 max-w-2xl text-base leading-relaxed text-zinc-300 sm:text-lg">
               Gesturely runs in a phone or laptop browser and keeps video on the device. It starts
-              with American Sign Language. A Kenyan Sign Language pack is planned with fluent KSL
-              signers.
+              with American Sign Language. You can teach it Kenyan signs one at a time today; a full
+              Kenyan Sign Language pack is planned with fluent KSL signers.
             </p>
             <div className="mt-7 flex flex-wrap gap-3">
               <Link href="/live" className="inline-flex items-center gap-2 rounded-xl bg-cyan-400 px-5 py-3 text-sm font-semibold text-zinc-950 hover:bg-cyan-300">
@@ -75,7 +86,11 @@ export default function HomePage() {
                   <dt className="text-zinc-300">{name}</dt>
                   <dd className="text-right font-mono text-zinc-50">
                     {result ? `${(result.macroF1 * 100).toFixed(1)}% macro-F1` : "Not trained yet"}
-                    {result && <span className="block text-[11px] text-zinc-500">{result.signers} unseen signers</span>}
+                    {result && (
+                      <span className="block text-[11px] text-zinc-500">
+                        {result.classes} classes · {(result.onnxBytes / 1_000_000).toFixed(1)} MB · {result.signers} unseen signers
+                      </span>
+                    )}
                   </dd>
                 </div>
               ))}
@@ -83,6 +98,7 @@ export default function HomePage() {
             <p className="mt-3 text-xs text-zinc-500">
               Filled in only from tests on signers the model has never seen.
             </p>
+            <OnlineStatus />
           </div>
         </section>
 
@@ -98,6 +114,33 @@ export default function HomePage() {
                 <p className="mt-2 text-sm leading-relaxed text-zinc-300">{description}</p>
               </article>
             ))}
+          </div>
+        </section>
+
+        <section aria-labelledby="credits" className="grid gap-4 lg:grid-cols-[1.5fr_1fr]">
+          <div className="rounded-xl border border-zinc-800 bg-zinc-900/65 p-5">
+            <h2 id="credits" className="text-base font-semibold text-zinc-50">Datasets and licenses</h2>
+            <ul className="mt-3 divide-y divide-zinc-800 text-sm">
+              {DATA.map(({ name, license, use, trained }) => (
+                <li key={name} className="flex flex-wrap justify-between gap-x-4 gap-y-1 py-2.5">
+                  <span className="min-w-0 break-words text-zinc-200">{name}</span>
+                  <span className="text-xs text-zinc-400">{license} · {trained ? "Used in training" : use}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="rounded-xl border border-zinc-800 bg-zinc-900/65 p-5">
+            <h2 className="text-base font-semibold text-zinc-50">Testing with Deaf communities</h2>
+            <ul className="mt-3 space-y-2 text-sm text-zinc-200">
+              {["ADK", "Angie's Smile Foundation"].map((name) => (
+                <li key={name} className="flex justify-between gap-3">
+                  {name} <span className="rounded border border-amber-400/40 px-1.5 text-xs text-amber-300">Planned</span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-3 text-xs leading-relaxed text-zinc-400">
+              No sessions have taken place yet, and no fluent signer has reviewed the sign list.
+            </p>
           </div>
         </section>
 

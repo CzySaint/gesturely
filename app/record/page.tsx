@@ -1,12 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { DatasetStudio } from "@/components/DatasetStudio";
 import { Toggle } from "@/components/ModeToggle";
 import { TeachSign } from "@/components/TeachSign";
 
 export default function RecordPage() {
   const [tab, setTab] = useState<"dataset" | "teach">("dataset");
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("tab") === "teach") setTab("teach");
+  }, []);
   return (
     <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6">
       <header className="mb-4 flex flex-wrap items-center justify-between gap-3">

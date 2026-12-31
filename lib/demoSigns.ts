@@ -13,42 +13,35 @@ interface DemoPose {
   /** Finger extensions, 0..1: [thumb, index, middle, ring, pinky] */
   extensions: [number, number, number, number, number];
   spread: number;
-  orientation: { pitch: number; roll: number; yaw: number };
-}
-
-/** Pretend glove readings for the glasses concept page. No glove hardware exists. */
-export interface SimulatedGlove {
-  flex: number[];
-  orientation: { pitch: number; roll: number; yaw: number };
 }
 
 const DEMO_POSE_MAP: Record<string, DemoPose> = {
-  A: { extensions: [0.85, 0.1, 0.1, 0.1, 0.1], spread: 0.15, orientation: { pitch: 8, roll: -4, yaw: 2 } },
-  B: { extensions: [0.2, 0.95, 0.95, 0.95, 0.95], spread: 0.1, orientation: { pitch: 6, roll: 0, yaw: 0 } },
-  C: { extensions: [0.55, 0.52, 0.52, 0.5, 0.48], spread: 0.2, orientation: { pitch: 12, roll: -18, yaw: 14 } },
-  D: { extensions: [0.35, 0.95, 0.25, 0.22, 0.2], spread: 0.18, orientation: { pitch: 10, roll: -5, yaw: 3 } },
-  E: { extensions: [0.15, 0.22, 0.22, 0.22, 0.22], spread: 0.12, orientation: { pitch: 5, roll: -2, yaw: 0 } },
-  F: { extensions: [0.35, 0.35, 0.92, 0.92, 0.92], spread: 0.32, orientation: { pitch: 14, roll: 6, yaw: -4 } },
-  G: { extensions: [0.75, 0.9, 0.15, 0.12, 0.12], spread: 0.28, orientation: { pitch: -10, roll: 24, yaw: 18 } },
-  H: { extensions: [0.5, 0.92, 0.9, 0.14, 0.12], spread: 0.12, orientation: { pitch: -8, roll: 22, yaw: 15 } },
-  I: { extensions: [0.22, 0.12, 0.12, 0.14, 0.95], spread: 0.18, orientation: { pitch: 10, roll: -6, yaw: 4 } },
-  J: { extensions: [0.25, 0.14, 0.14, 0.16, 0.94], spread: 0.2, orientation: { pitch: -16, roll: -22, yaw: -12 } },
-  K: { extensions: [0.65, 0.92, 0.85, 0.15, 0.12], spread: 0.34, orientation: { pitch: 14, roll: 4, yaw: 6 } },
-  L: { extensions: [0.95, 0.95, 0.12, 0.12, 0.12], spread: 0.4, orientation: { pitch: 8, roll: -4, yaw: 2 } },
-  M: { extensions: [0.25, 0.32, 0.32, 0.32, 0.12], spread: 0.12, orientation: { pitch: -6, roll: 8, yaw: 0 } },
-  N: { extensions: [0.25, 0.34, 0.34, 0.14, 0.12], spread: 0.12, orientation: { pitch: -4, roll: 6, yaw: 0 } },
-  O: { extensions: [0.42, 0.44, 0.42, 0.4, 0.38], spread: 0.1, orientation: { pitch: 10, roll: -12, yaw: 10 } },
-  P: { extensions: [0.62, 0.88, 0.8, 0.14, 0.12], spread: 0.3, orientation: { pitch: -32, roll: 12, yaw: 8 } },
-  Q: { extensions: [0.78, 0.86, 0.14, 0.12, 0.12], spread: 0.24, orientation: { pitch: -36, roll: 10, yaw: 6 } },
-  R: { extensions: [0.3, 0.92, 0.88, 0.14, 0.12], spread: 0.04, orientation: { pitch: 10, roll: 0, yaw: 2 } },
-  S: { extensions: [0.3, 0.1, 0.1, 0.1, 0.1], spread: 0.1, orientation: { pitch: 6, roll: 0, yaw: 0 } },
-  T: { extensions: [0.55, 0.3, 0.12, 0.12, 0.12], spread: 0.12, orientation: { pitch: 8, roll: -4, yaw: 0 } },
-  U: { extensions: [0.28, 0.94, 0.94, 0.14, 0.12], spread: 0.06, orientation: { pitch: 10, roll: 0, yaw: 0 } },
-  V: { extensions: [0.3, 0.95, 0.95, 0.14, 0.12], spread: 0.36, orientation: { pitch: 12, roll: 2, yaw: 4 } },
-  W: { extensions: [0.28, 0.94, 0.95, 0.92, 0.14], spread: 0.34, orientation: { pitch: 10, roll: 2, yaw: 2 } },
-  X: { extensions: [0.3, 0.55, 0.12, 0.12, 0.12], spread: 0.14, orientation: { pitch: 8, roll: -10, yaw: 8 } },
-  Y: { extensions: [0.95, 0.14, 0.12, 0.14, 0.95], spread: 0.42, orientation: { pitch: 10, roll: -8, yaw: 4 } },
-  Z: { extensions: [0.3, 0.94, 0.14, 0.12, 0.12], spread: 0.18, orientation: { pitch: 6, roll: 12, yaw: -10 } },
+  A: { extensions: [0.85, 0.1, 0.1, 0.1, 0.1], spread: 0.15 },
+  B: { extensions: [0.2, 0.95, 0.95, 0.95, 0.95], spread: 0.1 },
+  C: { extensions: [0.55, 0.52, 0.52, 0.5, 0.48], spread: 0.2 },
+  D: { extensions: [0.35, 0.95, 0.25, 0.22, 0.2], spread: 0.18 },
+  E: { extensions: [0.15, 0.22, 0.22, 0.22, 0.22], spread: 0.12 },
+  F: { extensions: [0.35, 0.35, 0.92, 0.92, 0.92], spread: 0.32 },
+  G: { extensions: [0.75, 0.9, 0.15, 0.12, 0.12], spread: 0.28 },
+  H: { extensions: [0.5, 0.92, 0.9, 0.14, 0.12], spread: 0.12 },
+  I: { extensions: [0.22, 0.12, 0.12, 0.14, 0.95], spread: 0.18 },
+  J: { extensions: [0.25, 0.14, 0.14, 0.16, 0.94], spread: 0.2 },
+  K: { extensions: [0.65, 0.92, 0.85, 0.15, 0.12], spread: 0.34 },
+  L: { extensions: [0.95, 0.95, 0.12, 0.12, 0.12], spread: 0.4 },
+  M: { extensions: [0.25, 0.32, 0.32, 0.32, 0.12], spread: 0.12 },
+  N: { extensions: [0.25, 0.34, 0.34, 0.14, 0.12], spread: 0.12 },
+  O: { extensions: [0.42, 0.44, 0.42, 0.4, 0.38], spread: 0.1 },
+  P: { extensions: [0.62, 0.88, 0.8, 0.14, 0.12], spread: 0.3 },
+  Q: { extensions: [0.78, 0.86, 0.14, 0.12, 0.12], spread: 0.24 },
+  R: { extensions: [0.3, 0.92, 0.88, 0.14, 0.12], spread: 0.04 },
+  S: { extensions: [0.3, 0.1, 0.1, 0.1, 0.1], spread: 0.1 },
+  T: { extensions: [0.55, 0.3, 0.12, 0.12, 0.12], spread: 0.12 },
+  U: { extensions: [0.28, 0.94, 0.94, 0.14, 0.12], spread: 0.06 },
+  V: { extensions: [0.3, 0.95, 0.95, 0.14, 0.12], spread: 0.36 },
+  W: { extensions: [0.28, 0.94, 0.95, 0.92, 0.14], spread: 0.34 },
+  X: { extensions: [0.3, 0.55, 0.12, 0.12, 0.12], spread: 0.14 },
+  Y: { extensions: [0.95, 0.14, 0.12, 0.14, 0.95], spread: 0.42 },
+  Z: { extensions: [0.3, 0.94, 0.14, 0.12, 0.12], spread: 0.18 },
 };
 
 function getDemoPose(letter: string): DemoPose {
@@ -123,18 +116,6 @@ function generateSyntheticHandLandmarks(
   }
 
   return pts;
-}
-
-export function simulateGlove(letter: string, timeSec: number): SimulatedGlove {
-  const { extensions, orientation } = getDemoPose(letter);
-  return {
-    flex: extensions.map((ext) => Math.min(1, Math.max(0, 1 - ext + Math.sin(timeSec * 3.1) * 0.02))),
-    orientation: {
-      pitch: Math.round(orientation.pitch + Math.sin(timeSec * 1.6) * 2),
-      roll: Math.round(orientation.roll + Math.cos(timeSec * 1.3) * 2),
-      yaw: Math.round(orientation.yaw + Math.sin(timeSec * 0.9) * 3),
-    },
-  };
 }
 
 const DEMO_WORD = "HELLO";

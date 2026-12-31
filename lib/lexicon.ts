@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { lexiconUrls } from "./assets";
 import { listTakes } from "./db";
 import type { HandObservation, Language, LandmarkPoint } from "./normalizeLandmarks";
 import type { Take } from "./take";
@@ -77,12 +78,17 @@ function toClip(data: z.infer<typeof clipSchema> | Take, origin: Clip["origin"])
 /** Published clips plus this browser's own recordings, which win when both exist. */
 export async function openLexicon(language: Language): Promise<Lexicon> {
   const files = new Map<string, string>();
-  try {
-    const response = await fetch("/lexicon/manifest.json");
-    const { clips } = manifestSchema.parse(await response.json());
-    for (const clip of clips) if (clip.language === language) files.set(clip.gloss, clip.file);
-  } catch {
-    // No published clips. Local recordings still work.
+  // Later entries win, so clips on the mirror replace the ones shipped with the site.
+  for (const url of lexiconUrls("manifest.json").reverse()) {
+    try {
+      const response = await fetch(url);
+      const { clips } = manifestSchema.parse(await response.json());
+      for (const clip of clips) {
+        if (clip.language === language) files.set(clip.gloss, url.replace(/manifest\.json$/, clip.file));
+      }
+    } catch {
+      // No published clips here. Local recordings still work.
+    }
   }
   const own = new Map<string, Take>();
   for (const take of await listTakes().catch(() => [])) {
@@ -97,7 +103,7 @@ export async function openLexicon(language: Language): Promise<Lexicon> {
       const file = files.get(gloss);
       if (!file) return null;
       try {
-        const response = await fetch(`/lexicon/${file}`);
+        const response = await fetch(file);
         return toClip(clipSchema.parse(await response.json()), "lexicon");
       } catch {
         return null;

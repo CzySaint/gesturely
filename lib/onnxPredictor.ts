@@ -1,6 +1,7 @@
 import type { InferenceSession, Tensor } from "onnxruntime-web";
 import { z } from "zod";
 import config from "../config/landmark-config.json";
+import metrics from "../config/metrics.json";
 import { fetchAsset, recognizerUrls, type ProgressCallback } from "./assets";
 import type { Language } from "./normalizeLandmarks";
 import {
@@ -50,6 +51,8 @@ export async function loadOnnxPredictor(
   stage: StageName,
   options: { onProgress?: ProgressCallback; webgpu?: boolean } = {}
 ): Promise<ModelLoad> {
+  // ml/export_onnx.py installs a model and its test results together.
+  if (!metrics[stage]) return { status: "missing" };
   let card: ModelCard | null = null;
   try {
     for (const url of recognizerUrls(`${stage}.card.json`)) {
@@ -59,7 +62,7 @@ export async function loadOnnxPredictor(
         break;
       }
     }
-    if (!card) return { status: "missing" };
+    if (!card) throw new Error("The trained model could not be downloaded.");
     const problem = cardProblem(card, stage);
     if (problem) return { status: "error", message: problem };
 
@@ -75,11 +78,11 @@ export async function loadOnnxPredictor(
 export function cardProblem(card: ModelCard, stage: StageName): string | null {
   if (card.trainingData !== "real") return "This model was not trained on real signing.";
   if (card.stage !== stage) return `This is a ${card.stage} model, not a ${stage} model.`;
-  if (card.normalizerVersion !== config.normalizerVersion || card.useZ !== config.useZ) {
+  if (card.normalizerVersion !== config.normalizerVersion) {
     return "This model was trained with different landmark settings. Export it again.";
   }
-  if (stage === "words" && card.subset !== config.stageB.activeSubset) {
-    return `This model needs the ${card.subset} keypoints. Set stageB.activeSubset to match.`;
+  if (stage === "words" && !(card.subset && card.subset in config.stageB.subsets)) {
+    return `This model needs the unknown keypoint set ${card.subset}.`;
   }
   return null;
 }

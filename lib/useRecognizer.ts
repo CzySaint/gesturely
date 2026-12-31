@@ -12,10 +12,11 @@ import { listSigns } from "./db";
 import { DEMO_WORD_LENGTH, demoLetterAt } from "./demoSigns";
 import { matchToPrediction, type MatchSettings, type TaughtSign } from "./fewShot";
 import { MotionMeter, type Motion } from "./motion";
-import { stageAVector, type Language } from "./normalizeLandmarks";
+import { stageAVector, type Language, type StageBSubset } from "./normalizeLandmarks";
 import { loadOnnxPredictor, type ModelCard, type OnnxPredictor } from "./onnxPredictor";
 import { UNAVAILABLE, type PredictionResult } from "./predictor";
-import { describeSign, matchDescriptions, NO_SIGN, wordInput } from "./recognition";
+import { logEvent } from "./eventLog";
+import { describeSign, matchDescriptions, NO_SIGN, normalizeFor, wordInput, type Features } from "./recognition";
 import { SignSegmenter } from "./segmenter";
 import type { StageName, TrackerPacket } from "./tracking";
 
@@ -31,6 +32,7 @@ export interface CommitTransition {
   label: string | null;
 }
 
+const featuresOf = ({ useZ, subset }: ModelCard): Features => ({ useZ, subset: subset as StageBSubset | null });
 const LOADING: ModelState = { status: "loading", loadedBytes: 0, totalBytes: 0 };
 const IDLE: CommitUpdate = { state: "idle", committed: null, progress: 0 };
 const STILL: Motion = { wrist: 0, energy: 0 };
@@ -41,6 +43,8 @@ export interface UseRecognizerOptions {
   language?: Language;
   webgpu?: boolean;
   matchSettings?: MatchSettings;
+  /** Compare signs with the ones taught in this browser. On by default. */
+  matchTaught?: boolean;
   /** A letter or sign was recognized. In demo mode, the next scripted letter. */
   onToken?: (token: Token) => void;
 }
@@ -54,6 +58,7 @@ export function useRecognizer({
   language = "asl",
   webgpu = false,
   matchSettings,
+  matchTaught = true,
   onToken,
 }: UseRecognizerOptions) {
   const [model, setModel] = useState<ModelState>(LOADING);
@@ -64,8 +69,8 @@ export function useRecognizer({
   const [motion, setMotion] = useState<Motion>(STILL);
   const [segment, setSegment] = useState({ recording: false, frames: 0 });
 
-  const latest = useRef({ language, matchSettings, onToken, signs, stage });
-  latest.current = { language, matchSettings, onToken, signs, stage };
+  const latest = useRef({ language, matchSettings, matchTaught, onToken, signs, stage });
+  latest.current = { language, matchSettings, matchTaught, onToken, signs, stage };
 
   const predictorRef = useRef<OnnxPredictor | null>(null);
   const machineRef = useRef<CommitStateMachine | null>(null);
@@ -98,6 +103,9 @@ export function useRecognizer({
     setSegment({ recording: false, frames: 0 });
   }, []);
 
+  // Half-finished letters and signs must not carry over into another language.
+  useEffect(reset, [language, reset]);
+
   useEffect(() => {
     let cancelled = false;
     let loaded: OnnxPredictor | null = null;
@@ -111,6 +119,7 @@ export function useRecognizer({
     }).then((load) => {
       if (load.status !== "ready") {
         if (!cancelled) setModel(load);
+        if (!cancelled && load.status === "error") logEvent("model", load.message);
         return;
       }
       if (cancelled) return void load.predictor.dispose();
@@ -133,16 +142,20 @@ export function useRecognizer({
   }, [reset, stage, webgpu]);
 
   const fail = useCallback((error: unknown) => {
-    setModel({ status: "error", message: error instanceof Error ? error.message : String(error) });
+    const message = error instanceof Error ? error.message : String(error);
+    logEvent("model", message);
+    setModel({ status: "error", message });
     setResult(UNAVAILABLE);
   }, []);
 
   const pushLetter = useCallback(
-    async ({ normalized, frame }: TrackerPacket, wristSpeed: number) => {
-      const [predictor, machine] = [predictorRef.current, machineRef.current];
+    async (packet: TrackerPacket, wristSpeed: number) => {
+      const { normalized, frame } = packet;
+      const { language } = latest.current;
+      const [predictor, machine, card] = [predictorRef.current, machineRef.current, cardRef.current];
       // Keep the fastest movement of any skipped frame: it may be a double-letter bounce.
       peakWristRef.current = Math.max(peakWristRef.current, wristSpeed);
-      if (!predictor || !machine || busyRef.current) return;
+      if (!predictor || !machine || !card || busyRef.current) return;
       busyRef.current = true;
       const speed = peakWristRef.current;
       peakWristRef.current = 0;
@@ -150,11 +163,12 @@ export function useRecognizer({
         const next =
           normalized.handCount > 0
             ? await predictor.predict(
-                { frames: [stageAVector(normalized)], shape: [1, 21, 3], language: latest.current.language },
+                { frames: [stageAVector(normalizeFor(packet, featuresOf(card)))], shape: [1, 21, 3], language },
                 { withEmbedding: true }
               )
             : { ...UNAVAILABLE, source: "onnx-local" as const, modelVersion: predictor.modelVersion };
-        if (predictor !== predictorRef.current) return;
+        // The model or language changed while this letter was being read.
+        if (predictor !== predictorRef.current || language !== latest.current.language) return;
         const top = next.candidates[0];
         const label = top && top.gloss !== NO_SIGN ? top.gloss : null;
         const update = machine.update({
@@ -174,7 +188,8 @@ export function useRecognizer({
           latest.current.onToken?.({ kind: "letter", text: update.committed, candidates: next.candidates });
         }
       } catch (error) {
-        fail(error);
+        // An error from a model that was just switched off says nothing about the new one.
+        if (predictor === predictorRef.current) fail(error);
       } finally {
         busyRef.current = false;
       }
@@ -184,16 +199,19 @@ export function useRecognizer({
 
   const recognizeSegment = useCallback(
     async (packets: TrackerPacket[]) => {
-      const { language, matchSettings, signs } = latest.current;
+      const { language, matchSettings, matchTaught, signs } = latest.current;
       const startedAt = performance.now();
+      const predictor = predictorRef.current;
       try {
-        const predictor = predictorRef.current;
-        const predicted = predictor
-          ? await predictor.predict(wordInput(packets, language), { withEmbedding: true })
-          : null;
+        const card = cardRef.current;
+        const predicted =
+          predictor && card
+            ? await predictor.predict(wordInput(packets, language, featuresOf(card)), { withEmbedding: true })
+            : null;
+        if (predictor !== predictorRef.current || language !== latest.current.language) return;
         const { match, vector } = matchDescriptions(
           describeSign(packets, predicted),
-          signs,
+          matchTaught ? signs : [],
           language,
           matchSettings
         );
@@ -201,14 +219,14 @@ export function useRecognizer({
         const modelIsSure = top && top.gloss !== NO_SIGN && top.confidence >= (cardRef.current?.threshold ?? 1);
         // A sign the user taught on purpose wins over the general model.
         const next =
-          match.gloss || !predicted
+          match.gloss || !predicted?.candidates.length
             ? matchToPrediction(match, vector, performance.now() - startedAt)
             : predicted;
         setResult(next);
         const text = match.gloss ?? (modelIsSure ? top.gloss : null);
         if (text) latest.current.onToken?.({ kind: "word", text, candidates: next.candidates });
       } catch (error) {
-        fail(error);
+        if (predictor === predictorRef.current) fail(error);
       }
     },
     [fail]
@@ -242,9 +260,11 @@ export function useRecognizer({
   /** Describes a recording for teaching, with the word model if there is one. */
   const describe = useCallback(async (packets: TrackerPacket[]) => {
     const predictor = latest.current.stage === "words" ? predictorRef.current : null;
-    const predicted = predictor
-      ? await predictor.predict(wordInput(packets, latest.current.language), { withEmbedding: true })
-      : null;
+    const card = cardRef.current;
+    const predicted =
+      predictor && card
+        ? await predictor.predict(wordInput(packets, latest.current.language, featuresOf(card)), { withEmbedding: true })
+        : null;
     return describeSign(packets, predicted)[0];
   }, []);
 

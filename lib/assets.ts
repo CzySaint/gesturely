@@ -3,6 +3,11 @@ import type { StageName } from "./tracking";
 /** Bump the version to drop old models from users' browsers. public/sw.js uses it too. */
 export const ASSET_CACHE = "gesturely-assets-v1";
 
+/** Reference sign clips and their manifest: this site, plus the mirror if configured. */
+export function lexiconUrls(file: string): string[] {
+  return ASSET_BASE ? [`${ASSET_BASE}/lexicon/${file}`, `/lexicon/${file}`] : [`/lexicon/${file}`];
+}
+
 /** Optional mirror for large files, e.g. a public Cloudflare R2 bucket. */
 const ASSET_BASE = (process.env.NEXT_PUBLIC_ASSET_BASE_URL ?? "").replace(/\/$/, "");
 
@@ -28,6 +33,13 @@ export function trackerModelUrls(stage: StageName): string[] {
 /** URLs for a trained Gesturely model file: the mirror if configured, then this site. */
 export function recognizerUrls(file: string): string[] {
   return ASSET_BASE ? [`${ASSET_BASE}/models/${file}`, `/models/${file}`] : [`/models/${file}`];
+}
+
+export async function assetCached(urls: string[]): Promise<boolean> {
+  if (typeof caches === "undefined") return false;
+  const cache = await caches.open(ASSET_CACHE).catch(() => null);
+  const hits = await Promise.all(urls.map((url) => cache?.match(url)));
+  return hits.some(Boolean);
 }
 
 export type ProgressCallback = (loadedBytes: number, totalBytes: number) => void;

@@ -3,23 +3,12 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { Delete, Space, Sparkles, Trash2, Volume2 } from "lucide-react";
 import { toText, toWords, type Token } from "@/lib/composer";
+import { useHealth } from "@/lib/health";
 import type { Language } from "@/lib/normalizeLandmarks";
 import { isPublic, polishSentence } from "@/lib/translate";
 import type { TranslateResponse } from "@/lib/translateContract";
 import { enableNeuralVoice, neuralVoiceSize, speak, type VoiceEngine } from "@/lib/tts";
 import { CARD, DANGER, megabytes, PRIMARY, SECONDARY } from "./ui";
-
-/** Whether the server has online services configured. Assumes not until it answers. */
-function useOnline(): boolean {
-  const [online, setOnline] = useState(false);
-  useEffect(() => {
-    fetch("/api/health")
-      .then((response) => response.json())
-      .then((health) => setOnline(Boolean(health.translate?.online)))
-      .catch(() => {});
-  }, []);
-  return online;
-}
 
 export function Composer({
   tokens,
@@ -35,7 +24,7 @@ export function Composer({
   demo: boolean;
   onClear?: () => void;
 }) {
-  const online = useOnline();
+  const online = useHealth()?.translate.online ?? false;
   const [polished, setPolished] = useState<TranslateResponse | null>(null);
   const [polishing, setPolishing] = useState(false);
   const [engine, setEngine] = useState<VoiceEngine>("device");
@@ -57,10 +46,11 @@ export function Composer({
 
   const say = async () => {
     // Spelled names, taught signs and health words must not reach the free tier.
-    const keepLocal = engine === "cloud" && !isPublic(words, language);
+    const sentence = polished?.sentence ?? text;
+    const keepLocal = engine === "cloud" && !isPublic(words, sentence, language);
     if (engine === "neural") setVoiceNote("Preparing speech...");
-    const used = await speak(polished?.sentence ?? text, keepLocal ? "device" : engine);
-    if (keepLocal && used) setVoiceNote("This sentence has private words, so the device voice was used.");
+    const used = await speak(sentence, keepLocal ? "device" : engine);
+    if (keepLocal && used) setVoiceNote("This sentence may hold private words, so the device voice was used.");
     else if (!used) setVoiceNote("This browser has no voice available.");
     else if (used !== engine) setVoiceNote("That voice was unavailable, so the device voice was used.");
     else setVoiceNote(null);

@@ -56,9 +56,9 @@ export function ModelNotice({ model }: { model: ModelState }) {
   if (model.status === "missing") {
     return (
       <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3.5 py-2.5 text-xs leading-relaxed text-amber-200">
-        <strong>Model weights not loaded</strong> — drop trained ONNX or run ml/kaggle. Hand
-        tracking works, but no letters are guessed. Signs you taught in Dataset → Teach a Sign can
-        still be recognized.
+        <strong>Model weights not loaded</strong> — no model has been trained yet. Hand tracking
+        works, but nothing is guessed. Signs you taught in Dataset → Teach a Sign are still
+        recognized under Signs.
       </div>
     );
   }

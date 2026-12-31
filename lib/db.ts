@@ -30,4 +30,18 @@ export const clearTakes = async () => (await db()).clear("takes");
 
 export const listSigns = async () => (await db()).getAll("signs");
 export const saveSign = async (sign: TaughtSign) => void (await (await db()).put("signs", sign));
+/** Saves all of them or, if one fails, none. */
+export async function saveSigns(signs: TaughtSign[]): Promise<void> {
+  const transaction = (await db()).transaction("signs", "readwrite");
+  try {
+    // A failed write, such as full storage, ends the transaction, so only that is awaited.
+    for (const sign of signs) transaction.store.put(sign).catch(() => {});
+  } catch (error) {
+    // Unusable data throws here instead, and would leave the earlier signs saved.
+    transaction.done.catch(() => {});
+    transaction.abort();
+    throw error;
+  }
+  await transaction.done;
+}
 export const deleteSign = async (id: string) => (await db()).delete("signs", id);
