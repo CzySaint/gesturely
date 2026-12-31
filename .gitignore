@@ -41,3 +41,23 @@ next-env.d.ts
 
 # python
 __pycache__/
+
+# generated or large files: never commit weights, datasets or recordings
+/public/vendor/
+/public/models/*
+!/public/models/README.md
+/ml/data/
+/ml/runs/
+gesturely-*recordings.json
+gesturely-sign-pack.json
+gesturely-models.zip
+*.parquet
+*.task
+*.onnx
+*.ckpt
+*.pt
+*.pth
+*.mp4
+*.webm
+.venv/
+kaggle.json
