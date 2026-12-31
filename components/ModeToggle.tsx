@@ -1,68 +1,50 @@
 "use client";
 
-import type { ConnectionMode, TransportStatus } from "@/lib/wsClient";
+import type { TrackerMode } from "@/lib/useGestureTracker";
 
-interface ModeToggleProps {
-  mode: ConnectionMode;
-  status: TransportStatus;
-  onChange: (nextMode: ConnectionMode) => void;
-  compact?: boolean;
+interface ToggleProps<T extends string> {
+  label: string;
+  value: T;
+  options: { value: T; label: string; activeClass?: string }[];
+  onChange: (next: T) => void;
 }
 
-export function ModeToggle({ mode, status, onChange, compact = false }: ModeToggleProps) {
-  const statusDot =
-    status === "connected"
-      ? "bg-emerald-400"
-      : status === "connecting"
-        ? "bg-cyan-400 animate-pulse"
-        : "bg-amber-400";
-
-  const statusText =
-    status === "connected"
-      ? "WS Live"
-      : status === "connecting"
-        ? "Connecting"
-        : mode === "live"
-          ? "Local Live"
-          : "Demo Sim";
-
+export function Toggle<T extends string>({ label, value, options, onChange }: ToggleProps<T>) {
   return (
-    <div className="inline-flex items-center gap-2">
-      <div
-        role="group"
-        aria-label="Operating mode"
-        className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900/90 p-0.5"
-      >
+    <div
+      role="group"
+      aria-label={label}
+      className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900/90 p-0.5"
+    >
+      {options.map((option) => (
         <button
+          key={option.value}
           type="button"
-          onClick={() => onChange("live")}
+          aria-pressed={value === option.value}
+          onClick={() => onChange(option.value)}
           className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-            mode === "live"
-              ? "bg-cyan-400 text-zinc-950"
+            value === option.value
+              ? (option.activeClass ?? "bg-cyan-400 text-zinc-950")
               : "text-zinc-400 hover:text-zinc-100"
           }`}
         >
-          Live
+          {option.label}
         </button>
-        <button
-          type="button"
-          onClick={() => onChange("demo")}
-          className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-            mode === "demo"
-              ? "bg-amber-400 text-zinc-950"
-              : "text-zinc-400 hover:text-zinc-100"
-          }`}
-        >
-          Demo
-        </button>
-      </div>
-
-      {!compact && (
-        <span className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/70 px-2 py-1 font-mono text-[11px] text-zinc-300">
-          <span className={`h-1.5 w-1.5 rounded-full ${statusDot}`} />
-          {statusText}
-        </span>
-      )}
+      ))}
     </div>
+  );
+}
+
+export function ModeToggle({ mode, onChange }: { mode: TrackerMode; onChange: (next: TrackerMode) => void }) {
+  return (
+    <Toggle
+      label="Operating mode"
+      value={mode}
+      onChange={onChange}
+      options={[
+        { value: "live", label: "Live" },
+        { value: "demo", label: "Demo", activeClass: "bg-amber-400 text-zinc-950" },
+      ]}
+    />
   );
 }

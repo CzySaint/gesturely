@@ -76,11 +76,6 @@ export function TopNav() {
         </nav>
 
         <div className="flex items-center gap-2">
-          <span className="hidden items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900/90 px-2.5 py-1 font-mono text-[11px] text-zinc-300 sm:inline-flex">
-            <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
-            {process.env.NEXT_PUBLIC_WS_URL ? "WS Configured" : "Demo Ready"}
-          </span>
-
           <button
             type="button"
             onClick={() => setMobileOpen((prev) => !prev)}

@@ -1,10 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { Camera, CameraOff, Eye, FlipHorizontal2, Glasses, Radio } from "lucide-react";
 import { ModeToggle } from "@/components/ModeToggle";
-import { useGestureTracker } from "@/lib/useGestureTracker";
+import { ErrorNote, ModelNotice, StatusBadge } from "@/components/Status";
+import { toText, type Token } from "@/lib/composer";
+import { simulateGlove } from "@/lib/demoSigns";
+import { useGestureTracker, type TrackerMode } from "@/lib/useGestureTracker";
+import { useRecognizer } from "@/lib/useRecognizer";
 
 function WristOrientationCube({
   pitch,
@@ -85,7 +89,7 @@ function WristOrientationCube({
     <div
       ref={containerRef}
       className="h-24 w-full overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950"
-      aria-label="3D wrist orientation telemetry"
+      aria-label="3D wrist orientation (simulated)"
     />
   );
 }
@@ -96,41 +100,30 @@ export default function SimulateGlassesPage() {
   const [fusionEnabled, setFusionEnabled] = useState(true);
   const [combinerMode, setCombinerMode] = useState(false);
   const [mirroredCombiner, setMirroredCombiner] = useState(true);
-  const [hudText, setHudText] = useState("HELLO");
+  const [tokens, setTokens] = useState<Token[]>([]);
+  const onToken = useCallback((token: Token) => setTokens((t) => [...t, token].slice(-18)), []);
+  const recognizer = useRecognizer({ stage: "letters", onToken });
+  const tracker = useGestureTracker({ initialMode: "demo", onPacket: recognizer.push });
+  const { mode, cameraActive, cameraStarting, cameraError, packet, trackingState } = tracker;
+  const demo = trackingState === "demo";
 
-  const {
-    videoRef,
-    canvasRef,
-    mode,
-    status,
-    cameraActive,
-    cameraStarting,
-    cameraError,
-    packet,
-    setMode,
-    startCamera,
-    stopCamera,
-  } = useGestureTracker({
-    facingMode: "user",
-    mirrored: true,
-    initialMode: "demo",
-    onPacket: (pkt) => {
-      if (pkt.committedLetter) {
-        setHudText((prev) => `${prev}${pkt.committedLetter}`.slice(-18));
-      }
-    },
-  });
+  const changeMode = (next: TrackerMode) => {
+    setTokens([]);
+    recognizer.reset();
+    tracker.setMode(next);
+  };
 
-  // Compute hand anchor in normalized [0..100%] container space for translate3d HUD pill
-  const hand = packet?.hands[0];
-  const anchorLandmark = hand?.[9] ?? { x: 0.5, y: 0.45, z: 0 };
-  const anchorX = mode === "live" && cameraActive ? 1 - anchorLandmark.x : anchorLandmark.x;
-  const anchorY = Math.max(0.14, Math.min(0.75, anchorLandmark.y - 0.16));
+  // The caption floats above the hand. The webcam view is mirrored; the demo is not.
+  const palm = packet?.frame.hands[0]?.landmarks[9];
+  const anchorX = palm ? (cameraActive ? 1 - palm.x : palm.x) : 0.5;
+  const anchorY = Math.max(0.14, Math.min(0.75, (palm?.y ?? 0.45) - 0.16));
 
-  // null when fusion is off or no glove is connected (only Demo mode simulates one)
-  const glove = fusionEnabled ? (packet?.glove ?? null) : null;
-  const detectedLetter = packet?.detectedLetter ?? "H";
-  const confidencePct = Math.round((packet?.confidence ?? 0.92) * 100);
+  // No glove hardware exists. Only the scripted demo shows pretend readings.
+  const glove =
+    fusionEnabled && packet?.demoLetter
+      ? simulateGlove(packet.demoLetter, packet.frame.timestampMs / 1000)
+      : null;
+  const [top] = recognizer.result.candidates;
 
   return (
     <main
@@ -145,27 +138,24 @@ export default function SimulateGlassesPage() {
             <Glasses className="h-4 w-4 text-cyan-400" />
             <div>
               <h1 className="text-sm font-semibold text-zinc-100">
-                Gesturely Glasses POV Simulator
+                Glasses concept simulator
               </h1>
               <p className="font-mono text-[11px] text-zinc-400">
-                Hand-anchored eye-level /hud overlay
+                How captions could look in glasses. No glasses hardware exists yet.
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <ModeToggle
-              mode={mode}
-              status={status}
-              onChange={(next) => {
-                if (next === "demo" && cameraActive) stopCamera();
-                setMode(next);
-              }}
-            />
+            <ModeToggle mode={mode} onChange={changeMode} />
 
             <button
               type="button"
-              onClick={() => (cameraActive ? stopCamera() : startCamera("user"))}
+              onClick={() => {
+                if (cameraActive) return tracker.stopCamera();
+                if (demo) changeMode("live");
+                void tracker.startCamera("user");
+              }}
               disabled={cameraStarting}
               className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:border-cyan-400/50 hover:text-cyan-300"
             >
@@ -183,7 +173,7 @@ export default function SimulateGlassesPage() {
               }`}
             >
               <Radio className="h-3.5 w-3.5" />
-              <span>{fusionEnabled ? "Camera + Motion Glove" : "Camera Only"}</span>
+              <span>{fusionEnabled ? "Glove concept on" : "Camera only"}</span>
             </button>
 
             <button
@@ -216,11 +206,10 @@ export default function SimulateGlassesPage() {
           </div>
         </div>
 
-        {cameraError && (
-          <div className="mt-3 rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 py-2 text-xs text-amber-200">
-            {cameraError}
-          </div>
-        )}
+        <div className="mt-3 space-y-2">
+          <ErrorNote message={cameraError} />
+          {!demo && <ModelNotice model={recognizer.model} />}
+        </div>
 
         {/* Main Glasses POV Viewport + Side Fusion Telemetry */}
         <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_320px]">
@@ -235,11 +224,11 @@ export default function SimulateGlassesPage() {
           >
             {/* Video Feed (hidden in 45° pure optical combiner mode) */}
             <video
-              ref={videoRef}
+              ref={tracker.videoRef}
               playsInline
               muted
               className={`h-full w-full scale-x-[-1] object-cover ${
-                cameraActive && !combinerMode ? "opacity-85" : "hidden"
+                cameraActive && !combinerMode ? "opacity-85" : "invisible"
               }`}
             />
 
@@ -250,7 +239,7 @@ export default function SimulateGlassesPage() {
 
             {/* 21-point Hand Skeleton Canvas */}
             <canvas
-              ref={canvasRef}
+              ref={tracker.canvasRef}
               width={640}
               height={480}
               className="pointer-events-none absolute inset-0 h-full w-full object-cover"
@@ -274,22 +263,22 @@ export default function SimulateGlassesPage() {
               }}
             >
               <div className="flex items-center gap-2.5 rounded-full border border-cyan-400/60 bg-black/85 px-4 py-2 shadow-[0_0_24px_rgba(34,211,238,0.28)] backdrop-blur">
-                <span className="font-mono text-lg font-bold text-cyan-300">{detectedLetter}</span>
+                <span className="font-mono text-lg font-bold text-cyan-300">{packet?.demoLetter ?? top?.gloss ?? "—"}</span>
                 <span className="h-4 w-px bg-zinc-700" />
                 <span className="font-mono text-sm font-medium text-zinc-50">
-                  {hudText || "READY"}
+                  {toText(tokens) || "Ready"}
                 </span>
                 <span className="rounded-full bg-emerald-400/15 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
-                  {confidencePct}%
+                  {demo ? "Demo" : top ? `${(top.confidence * 100).toFixed(0)}%` : "No result"}
                 </span>
               </div>
             </div>
 
             {/* Bottom Corner Optical Reticle */}
             <div className="pointer-events-none absolute inset-x-5 bottom-4 flex items-center justify-between font-mono text-[11px] text-cyan-400/80">
-              <span>/hud · EYE-LEVEL LOCK</span>
+              <StatusBadge tracking={trackingState} model={recognizer.model} telemetry={tracker.telemetry} />
               <span>
-                {combinerMode ? "45° COMBINER (#000)" : fusionEnabled ? "VISION + GLOVE FUSION" : "VISION ONLY"}
+                {combinerMode ? "45° COMBINER (#000)" : "Glasses concept view"}
               </span>
             </div>
           </div>
@@ -299,7 +288,7 @@ export default function SimulateGlassesPage() {
             <div>
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-semibold text-zinc-100">
-                  {fusionEnabled ? "Motion Glove Fusion" : "Camera-Only Mode"}
+                  {fusionEnabled ? "Motion glove concept" : "Camera only"}
                 </h2>
                 <span
                   className={`rounded px-2 py-0.5 font-mono text-[10px] ${
@@ -308,19 +297,13 @@ export default function SimulateGlassesPage() {
                       : "bg-zinc-800 text-zinc-400"
                   }`}
                 >
-                  {glove
-                    ? packet?.source === "demo-synthetic"
-                      ? "SIMULATED GLOVE"
-                      : "12 BLE SLOTS ACTIVE"
-                    : fusionEnabled
-                      ? "NO GLOVE CONNECTED"
-                      : "GLOVE OFF"}
+                  {glove ? "Hardware simulation" : fusionEnabled ? "No glove connected" : "Glove off"}
                 </span>
               </div>
               <p className="mt-1 text-xs text-zinc-400">
                 {fusionEnabled
-                  ? "Fusing 5 finger-flex sensors & wrist IMU with MediaPipe 63-float pose."
-                  : "Using pure optical hand landmarks without wearable glove telemetry."}
+                  ? "Concept only. No glove has been built, and these pretend readings are never used for recognition."
+                  : "The camera alone tracks the hand."}
               </p>
             </div>
 
@@ -333,7 +316,7 @@ export default function SimulateGlassesPage() {
                   <div key={finger}>
                     <div className="flex justify-between font-mono text-[11px]">
                       <span className="text-zinc-300">{finger} Flex</span>
-                      <span className="text-cyan-300">{glove ? `${pct}%` : "OFF"}</span>
+                      <span className="text-cyan-300">{glove ? `${pct}%` : "—"}</span>
                     </div>
                     <div className="mt-1 h-2 overflow-hidden rounded-full bg-zinc-950">
                       <div
@@ -353,7 +336,7 @@ export default function SimulateGlassesPage() {
                 <span className="text-zinc-200">
                   {glove
                     ? `${glove.orientation.pitch}° / ${glove.orientation.roll}° / ${glove.orientation.yaw}°`
-                    : "0° / 0° / 0°"}
+                    : "—"}
                 </span>
               </div>
               <WristOrientationCube
@@ -365,10 +348,10 @@ export default function SimulateGlassesPage() {
 
             <button
               type="button"
-              onClick={() => setHudText("")}
+              onClick={() => setTokens([])}
               className="rounded-xl border border-zinc-700 bg-zinc-950 py-2 text-xs font-medium text-zinc-300 hover:border-zinc-600 hover:text-zinc-100"
             >
-              Reset HUD Caption Buffer
+              Clear caption
             </button>
           </aside>
         </div>

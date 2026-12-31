@@ -3,31 +3,31 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { Check, Copy, ExternalLink, QrCode, Smartphone, Wifi } from "lucide-react";
+import { Check, Copy, ExternalLink, QrCode, Smartphone } from "lucide-react";
 
 const JUDGE_STEPS = [
   {
     step: "1",
     title: "Scan with any phone camera",
     detail:
-      "Point your phone camera at the QR code to launch Gesturely Mobile Rear-Camera Translator on /live?session=judge-demo.",
+      "The QR code opens the live translator.",
   },
   {
     step: "2",
-    title: "Tap Start Rear Camera (or stay in Demo Mode)",
+    title: "Tap Start camera, or choose Demo",
     detail:
-      "Grant camera access for live 21-point MediaPipe hand tracking, or toggle Demo Mode anytime for instant simulated signing.",
+      "Live tracks your real hands on the phone. Demo plays a scripted cartoon hand, clearly marked as a simulation.",
   },
   {
     step: "3",
-    title: "Verify Sign-to-Speech & Speech-to-Sign",
+    title: "Try both directions",
     detail:
-      "Watch the 10-frame stability gate commit letters into the word buffer, tap Speak for audio output, or test the Speech-to-Sign reply.",
+      "Tap Speak to hear the sentence, or Reply in sign to turn typed English into recorded signs. The page says so when no trained model is loaded.",
   },
 ];
 
 export default function DemoHubPage() {
-  const [origin, setOrigin] = useState("https://gesturely.vercel.app");
+  const [origin, setOrigin] = useState("");
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -36,8 +36,7 @@ export default function DemoHubPage() {
     }
   }, []);
 
-  const targetUrl = `${origin}/live?session=judge-demo`;
-  const hasWsBackend = Boolean(process.env.NEXT_PUBLIC_WS_URL);
+  const targetUrl = `${origin}/live`;
 
   const handleCopy = async () => {
     try {
@@ -56,22 +55,14 @@ export default function DemoHubPage() {
           <div>
             <div className="inline-flex items-center gap-2 rounded-full border border-cyan-400/35 bg-cyan-400/10 px-3 py-1 font-mono text-xs text-cyan-300">
               <QrCode className="h-3.5 w-3.5" />
-              Judge QR Station
+              Phone demo
             </div>
             <h1 className="mt-3 text-2xl font-bold tracking-tight text-zinc-50 sm:text-4xl">
-              Instant Mobile Pairing for Live Judging
+              Open Gesturely on a phone
             </h1>
             <p className="mt-2 max-w-xl text-sm text-zinc-400 sm:text-base">
-              Hand a judge any smartphone—scanning below opens Gesturely&apos;s rear-camera
-              translator directly with session tagging.
+              Scan the code to open the translator. Nothing to install.
             </p>
-          </div>
-
-          <div className="inline-flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3.5 py-2 font-mono text-xs">
-            <Wifi className={`h-4 w-4 ${hasWsBackend ? "text-emerald-400" : "text-amber-400"}`} />
-            <span className="text-zinc-200">
-              {hasWsBackend ? "Live WebSocket Configured" : "Demo Simulation Fallback Active"}
-            </span>
           </div>
         </div>
 
@@ -79,16 +70,18 @@ export default function DemoHubPage() {
           {/* QR Card */}
           <section className="flex flex-col items-center rounded-2xl border border-zinc-800 bg-zinc-900/75 p-6 text-center">
             <div className="rounded-2xl border border-cyan-400/35 bg-white p-4 shadow-[0_0_40px_rgba(34,211,238,0.12)]">
-              <QRCodeSVG
+              {origin && (
+                <QRCodeSVG
                 value={targetUrl}
                 size={240}
                 level="M"
                 bgColor="#ffffff"
                 fgColor="#09090b"
               />
+              )}
             </div>
 
-            <p className="mt-4 font-mono text-xs text-zinc-400">Target Session URL</p>
+            <p className="mt-4 font-mono text-xs text-zinc-400">Address</p>
             <div className="mt-1.5 w-full truncate rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-cyan-300">
               {targetUrl}
             </div>
@@ -104,7 +97,7 @@ export default function DemoHubPage() {
               </button>
 
               <Link
-                href="/live?session=judge-demo"
+                href="/live"
                 className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-cyan-400 px-3 py-2.5 text-xs font-semibold text-zinc-950 hover:bg-cyan-300"
               >
                 <ExternalLink className="h-4 w-4" />
@@ -118,7 +111,7 @@ export default function DemoHubPage() {
             <div className="rounded-2xl border border-zinc-800 bg-zinc-900/75 p-6">
               <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
                 <Smartphone className="h-4 w-4 text-cyan-400" />
-                <h2>3-Step Judge Walkthrough</h2>
+                <h2>How to try it</h2>
               </div>
 
               <ol className="mt-5 space-y-4">
