@@ -24,10 +24,12 @@ Open http://localhost:3000. Nothing needs to be configured; `.env.example` lists
 | --- | --- |
 | `/live` | Letters or whole signs to text and speech, and typed or spoken replies shown in sign |
 | `/record` | Record consented signing as landmarks, or teach the app your own sign |
-| `/workspace` | Live measurements, a device benchmark, the parity check, errors and fallbacks, and training runs |
+| `/workspace` | The live data inspector, event log, parity check, device benchmark, and a viewer for training result files |
 | `/system-flow` | What each step is doing now |
 | `/simulate-glasses` | A concept view of captions in glasses, fed by the real translator. No hardware exists |
 | `/demo-hub` | QR code for a phone, a test script for judges, and a check of the device |
+
+The **Data** key on `/live` and `/record` opens the same inspector beside the camera: input, points, recognition, what leaves the device, and what is saved. The design system is in [docs/DESIGN.md](docs/DESIGN.md).
 
 Demo mode plays a cartoon hand spelling HELLO. It is labelled as a simulation everywhere and never mixes with live results.
 
