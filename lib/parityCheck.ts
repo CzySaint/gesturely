@@ -19,7 +19,10 @@ interface FixtureFrame {
 
 const points = (raw: RawPoint[]): LandmarkPoint[] => raw.map(([x, y, z]) => ({ x, y, z }));
 
-/** Normalizes the saved test frames in this browser and compares them with Python's results. */
+/**
+ * Normalizes the saved test frames in this browser and compares them with the vectors saved beside
+ * them. ml/parity_test.py holds the Python code to the same vectors, so passing both means all agree.
+ */
 export async function checkParity(): Promise<{ frames: number; values: number; maxDiff: number; passed: boolean }> {
   const fixture = (await import("../ml/fixtures/sample_10_frames.json")).default;
   const frames = fixture.frames as unknown as FixtureFrame[];

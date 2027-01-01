@@ -15,6 +15,8 @@ export interface LandmarkerCallbacks {
   onReady: (delegate: Delegate) => void;
   onFrame: (frame: TrackedFrame, detectMs: number) => void;
   onProgress: (loadedBytes: number, totalBytes: number) => void;
+  /** Every file is here; the tracker is being started */
+  onStarting?: () => void;
   /** The worker was replaced; tracking resumes by itself */
   onRestart: (reason: string) => void;
   /** Tracking stopped for good */
@@ -114,6 +116,7 @@ export class LandmarkerClient {
     } else if (message.type === "starting") {
       this.expectStart();
       this.downloading = false;
+      this.callbacks.onStarting?.();
     } else if (message.type === "ready") {
       clearTimeout(this.watchdog);
       this.downloading = false;

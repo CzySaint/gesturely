@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CommitStateMachine,
   DEFAULT_COMMIT_TIMING,
-  type CommitState,
   type CommitUpdate,
 } from "./commitStateMachine";
 import type { Token } from "./composer";
@@ -26,17 +25,10 @@ export type ModelState =
   | { status: "error"; message: string }
   | { status: "ready"; card: ModelCard };
 
-export interface CommitTransition {
-  timestampMs: number;
-  state: CommitState;
-  label: string | null;
-}
-
 const featuresOf = ({ useZ, subset }: ModelCard): Features => ({ useZ, subset: subset as StageBSubset | null });
 const LOADING: ModelState = { status: "loading", loadedBytes: 0, totalBytes: 0 };
 const IDLE: CommitUpdate = { state: "idle", committed: null, progress: 0 };
 const STILL: Motion = { wrist: 0, energy: 0 };
-const MAX_TRANSITIONS = 12;
 
 export interface UseRecognizerOptions {
   stage: StageName;
@@ -63,9 +55,9 @@ export function useRecognizer({
 }: UseRecognizerOptions) {
   const [model, setModel] = useState<ModelState>(LOADING);
   const [signs, setSigns] = useState<TaughtSign[]>([]);
+  const [signsRead, setSignsRead] = useState(false);
   const [result, setResult] = useState<PredictionResult>(UNAVAILABLE);
   const [commit, setCommit] = useState<CommitUpdate>(IDLE);
-  const [transitions, setTransitions] = useState<CommitTransition[]>([]);
   const [motion, setMotion] = useState<Motion>(STILL);
   const [segment, setSegment] = useState({ recording: false, frames: 0 });
 
@@ -79,11 +71,11 @@ export function useRecognizer({
   const segmenterRef = useRef(new SignSegmenter<TrackerPacket>());
   const busyRef = useRef(false);
   const peakWristRef = useRef(0);
-  const lastStateRef = useRef<CommitState>("idle");
   const demoIndexRef = useRef(-1);
 
   const refreshSigns = useCallback(async () => {
     setSigns(await listSigns().catch(() => []));
+    setSignsRead(true);
   }, []);
   useEffect(() => {
     void refreshSigns();
@@ -94,11 +86,9 @@ export function useRecognizer({
     meterRef.current.reset();
     segmenterRef.current.reset();
     peakWristRef.current = 0;
-    lastStateRef.current = "idle";
     demoIndexRef.current = -1;
     setResult(UNAVAILABLE);
     setCommit(IDLE);
-    setTransitions([]);
     setMotion(STILL);
     setSegment({ recording: false, frames: 0 });
   }, []);
@@ -119,7 +109,8 @@ export function useRecognizer({
     }).then((load) => {
       if (load.status !== "ready") {
         if (!cancelled) setModel(load);
-        if (!cancelled && load.status === "error") logEvent("model", load.message);
+        if (!cancelled && load.status === "error") logEvent("model", load.message, "error");
+        if (!cancelled && load.status === "missing") logEvent("model", `No trained model for ${stage === "letters" ? "letters" : "signs"}`);
         return;
       }
       if (cancelled) return void load.predictor.dispose();
@@ -131,6 +122,7 @@ export function useRecognizer({
         threshold: load.card.threshold,
       });
       setModel({ status: "ready", card: load.card });
+      logEvent("model", `Model ${load.card.modelVersion} loaded`);
     });
     return () => {
       cancelled = true;
@@ -143,7 +135,7 @@ export function useRecognizer({
 
   const fail = useCallback((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
-    logEvent("model", message);
+    logEvent("model", message, "error");
     setModel({ status: "error", message });
     setResult(UNAVAILABLE);
   }, []);
@@ -179,12 +171,8 @@ export function useRecognizer({
         });
         setResult(next);
         setCommit(update);
-        if (update.state !== lastStateRef.current) {
-          lastStateRef.current = update.state;
-          const transition = { timestampMs: frame.timestampMs, state: update.state, label };
-          setTransitions((previous) => [transition, ...previous].slice(0, MAX_TRANSITIONS));
-        }
         if (update.committed) {
+          logEvent("model", "A letter was added");
           latest.current.onToken?.({ kind: "letter", text: update.committed, candidates: next.candidates });
         }
       } catch (error) {
@@ -224,6 +212,7 @@ export function useRecognizer({
             : predicted;
         setResult(next);
         const text = match.gloss ?? (modelIsSure ? top.gloss : null);
+        logEvent("model", text ? `A sign was added, from ${match.gloss ? "your taught signs" : "the trained model"}` : "A movement ended, and no sign was recognized");
         if (text) latest.current.onToken?.({ kind: "word", text, candidates: next.candidates });
       } catch (error) {
         if (predictor === predictorRef.current) fail(error);
@@ -280,7 +269,9 @@ export function useRecognizer({
   }, [recognizeSegment]);
 
   return {
-    model, signs, refreshSigns, result, commit, transitions, motion, segment,
+    model, signs, signsRead, refreshSigns, result, commit, motion, segment,
     push, reset, describe, startSegment, stopSegment,
   };
 }
+
+export type Recognizer = ReturnType<typeof useRecognizer>;

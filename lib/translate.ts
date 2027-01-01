@@ -1,5 +1,6 @@
 import type { Word } from "./composer";
 import { logEvent } from "./eventLog";
+import { startOutbound } from "./outbound";
 import type { Language } from "./normalizeLandmarks";
 import {
   offlineAnswer,
@@ -41,26 +42,40 @@ export function isPublic(words: Word[], sentence: string, language: Language): b
   return words.every((word) => !word.spelled && allowed.has(word.text)) && isPublicSentence(sentence);
 }
 
+/** The plain word list is used after this long. */
+export const TRANSLATE_LIMIT_MS = 15_000;
+
 /** Asks the online model, and falls back to the plain word list on any problem. */
 async function send(request: TranslateRequest): Promise<TranslateResponse> {
   if (!translateRequestSchema.safeParse(request).success) {
     return offlineAnswer(request, "This is too long to send");
   }
+  const finish = startOutbound("/api/translate", request);
+  const fall = (reason: string) => {
+    finish("fallback", reason);
+    logEvent("api", `Used the offline word list: ${reason}`, "error");
+    return offlineAnswer(request, reason);
+  };
   try {
     const response = await fetch("/api/translate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request),
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(TRANSLATE_LIMIT_MS),
     });
-    if (response.status === 429) return offlineAnswer(request, "Too many requests, wait a minute");
+    if (response.status === 429) return fall("Too many requests, wait a minute");
     if (!response.ok) throw new Error(String(response.status));
     const answer = (await response.json()) as TranslateResponse;
-    if (answer.source === "offline-fallback") logEvent("translate", `Used the offline word list: ${answer.reason}`);
+    if (answer.source === "offline-fallback") {
+      const reason = answer.reason ?? "The online model gave no answer";
+      fall(reason);
+      return { ...answer, reason };
+    }
+    finish("online");
+    logEvent("api", "The online model answered");
     return answer;
   } catch {
-    logEvent("translate", "The online service could not be reached");
-    return offlineAnswer(request, "The online service could not be reached");
+    return fall("The online service could not be reached");
   }
 }
 

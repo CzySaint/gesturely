@@ -282,10 +282,10 @@ describe("recordings", () => {
 });
 
 describe("logs and reports", () => {
-  it("keeps only the latest 50 events", () => {
-    for (let i = 0; i < 80; i += 1) logEvent("tracking", `event ${i}`);
-    expect(readEvents()).toHaveLength(50);
-    expect(readEvents()[0].message).toBe("event 79");
+  it("keeps only the latest 200 events", () => {
+    for (let i = 0; i < 250; i += 1) logEvent("tracking", `event ${i}`);
+    expect(readEvents()).toHaveLength(200);
+    expect(readEvents()[0].message).toBe("event 249");
   });
 
   it("lists real training runs only", () => {

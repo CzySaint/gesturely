@@ -55,7 +55,11 @@ async function startTracker(stage: StageName) {
       onProgress: () => {},
       onRestart: () => frameFailed?.(new Error("The tracker restarted during the test. Try again.")),
       onFailed: (reason) => {
-        const error = new Error(`Hand tracking could not run: ${reason}`);
+        const error = new Error(
+          /fetch|network/i.test(reason)
+            ? "The tracker files could not be downloaded. Check the connection and try again."
+            : `Hand tracking could not run: ${reason}`
+        );
         reject(error);
         frameFailed?.(error);
       },

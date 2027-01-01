@@ -1,4 +1,5 @@
 import { logEvent } from "./eventLog";
+import { startOutbound } from "./outbound";
 import { KOKORO_MODEL, type VoiceReply, type VoiceRequest } from "./voiceProtocol";
 
 export type VoiceEngine = "device" | "neural" | "cloud";
@@ -71,18 +72,27 @@ export async function speak(text: string, engine: VoiceEngine = "device"): Promi
       return "neural";
     }
     if (engine === "cloud") {
+      const body = { text: clean };
+      const finish = startOutbound("/api/tts", body);
       const response = await fetch("/api/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: clean }),
+        body: JSON.stringify(body),
+      }).catch((error) => {
+        finish("fallback", "The cloud voice could not be reached");
+        throw error;
       });
-      if (!response.ok) throw new Error(String(response.status));
+      if (!response.ok) {
+        finish("fallback", response.status === 429 ? "Too many requests, wait a minute" : `The cloud voice answered ${response.status}`);
+        throw new Error(String(response.status));
+      }
+      finish("online");
       const audio = await response.blob();
       if (mine === turn) await play(audio);
       return "cloud";
     }
   } catch {
-    logEvent("voice", `The ${engine} voice failed, so the device voice was used`);
+    logEvent("api", `The ${engine} voice failed, so the device voice was used`, "error");
   }
   if (mine !== turn) return engine;
   if (!("speechSynthesis" in window)) return null;

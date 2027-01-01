@@ -2,12 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { demoPacket } from "./demoSigns";
+import { cameraProblem, fromCameraError, type CameraProblem } from "./cameraProblem";
 import { clearCanvas, drawFrame } from "./drawing";
 import { logEvent } from "./eventLog";
+import { formatBytes } from "./format";
 import { LandmarkerClient } from "./landmarkerClient";
 import { normalizeFrame } from "./normalizeLandmarks";
 import { EMPTY_TELEMETRY, type StageName, type TrackerPacket, type TrackerTelemetry } from "./tracking";
-import { onVideoFrames } from "./videoFrames";
+import { frameScheduler, onVideoFrames } from "./videoFrames";
 
 export type TrackerMode = "live" | "demo";
 
@@ -18,13 +20,14 @@ export type TrackerMode = "live" | "demo";
  */
 export type TrackingState = "demo" | "idle" | "loading" | "tracking" | "failed";
 
+/** The same thing in finer steps, for loading screens. */
+export type TrackerPhase = "demo" | "off" | "asking" | "downloading" | "warming" | "ready" | "failed";
+
 const DEMO_FRAME_MS = 50;
 const TELEMETRY_MS = 500;
 
 export interface UseGestureTrackerOptions {
   facingMode?: "environment" | "user";
-  /** Draw the skeleton flipped, to match a mirrored selfie view */
-  mirrored?: boolean;
   initialMode?: TrackerMode;
   stage?: StageName;
   /** Shrink camera frames to this width before tracking. Leave out for full size. */
@@ -34,7 +37,6 @@ export interface UseGestureTrackerOptions {
 
 export function useGestureTracker({
   facingMode = "user",
-  mirrored = false,
   initialMode = "live",
   stage = "letters",
   maxWidth,
@@ -45,15 +47,16 @@ export function useGestureTracker({
   const streamRef = useRef<MediaStream | null>(null);
   /** Increases on every start or stop, so a slow permission prompt cannot revive a stopped camera */
   const cameraRequestRef = useRef(0);
-  const latest = useRef({ onPacket, mirrored, maxWidth });
-  latest.current = { onPacket, mirrored, maxWidth };
+  const latest = useRef({ onPacket, maxWidth });
+  latest.current = { onPacket, maxWidth };
 
   const [mode, setMode] = useState<TrackerMode>(initialMode);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraStarting, setCameraStarting] = useState(false);
-  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [problem, setProblem] = useState<CameraProblem | null>(null);
   const [cameraFacing, setCameraFacing] = useState(facingMode);
   const [trackerStatus, setTrackerStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const [warming, setWarming] = useState(false);
   const [packet, setPacket] = useState<TrackerPacket | null>(null);
   const [telemetry, setTelemetry] = useState<TrackerTelemetry>(EMPTY_TELEMETRY);
 
@@ -65,6 +68,18 @@ export function useGestureTracker({
         : trackerStatus === "ready"
           ? "tracking"
           : trackerStatus;
+  const phase: TrackerPhase =
+    trackingState === "loading"
+      ? warming
+        ? "warming"
+        : "downloading"
+      : trackingState === "idle"
+        ? cameraStarting
+          ? "asking"
+          : "off"
+        : trackingState === "tracking"
+          ? "ready"
+          : trackingState;
 
   const stopCamera = useCallback(() => {
     cameraRequestRef.current += 1;
@@ -81,11 +96,14 @@ export function useGestureTracker({
       const request = cameraRequestRef.current;
       const video = videoRef.current;
       setMode("live");
-      setCameraError(null);
-      if (!navigator.mediaDevices?.getUserMedia || !video) {
-        setCameraError("This browser cannot open the camera. Cameras need HTTPS or localhost.");
+      setProblem(null);
+      const refuse = (found: CameraProblem) => {
+        logEvent("tracking", found.title, "error");
+        setProblem(found);
         return false;
-      }
+      };
+      if (!window.isSecureContext) return refuse(cameraProblem("insecure"));
+      if (!navigator.mediaDevices?.getUserMedia || !video) return refuse(cameraProblem("unsupported"));
       setCameraStarting(true);
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -108,17 +126,16 @@ export function useGestureTracker({
         stream.getVideoTracks()[0]?.addEventListener("ended", () => {
           if (streamRef.current !== stream) return;
           stopCamera();
-          setCameraError("The camera was disconnected.");
+          refuse(cameraProblem("disconnected"));
         });
         setCameraFacing(facing);
         setCameraStarting(false);
         setCameraActive(true);
         return true;
-      } catch {
+      } catch (error) {
         if (request !== cameraRequestRef.current) return false;
         stopCamera();
-        setCameraError("The camera is blocked or unavailable. Allow camera access and try again.");
-        return false;
+        return refuse(fromCameraError(error));
       }
     },
     [facingMode, stopCamera]
@@ -129,7 +146,7 @@ export function useGestureTracker({
   const switchMode = useCallback(
     (next: TrackerMode) => {
       if (next === "demo") stopCamera();
-      setCameraError(null);
+      setProblem(null);
       setMode(next);
     },
     [stopCamera]
@@ -141,33 +158,43 @@ export function useGestureTracker({
     const video = videoRef.current;
     if (!video) return;
 
-    let stats: TrackerTelemetry = { ...EMPTY_TELEMETRY };
+    const camera = video.videoWidth ? { width: video.videoWidth, height: video.videoHeight } : null;
+    let stats: TrackerTelemetry = { ...EMPTY_TELEMETRY, camera, scheduler: frameScheduler(video) };
+    logEvent("tracking", `Tracking started${camera ? `, camera ${camera.width} by ${camera.height}` : ""}`);
     let cameraFrames = 0;
     let processedInWindow = 0;
     let windowStart = performance.now();
     /** A camera frame arrived while the tracker was busy */
     let waiting = false;
     setTrackerStatus("loading");
+    setWarming(false);
     setTelemetry(stats);
 
     const client = new LandmarkerClient(stage, {
       onReady: (delegate) => {
         stats = { ...stats, delegate };
         setTrackerStatus("ready");
+        logEvent(
+          "cache",
+          stats.loadedBytes ? `Tracker files downloaded and saved, last file ${formatBytes(stats.loadedBytes)}` : "Tracker files came from this browser’s storage"
+        );
+        logEvent("tracking", `${stage === "words" ? "Hand, body and face" : "Hand"} tracking ready on the ${delegate}`);
       },
       onProgress: (loadedBytes, totalBytes) => {
         stats = { ...stats, loadedBytes, totalBytes };
       },
+      onStarting: () => setWarming(true),
       onRestart: (reason) => {
         stats = { ...stats, delegate: null, restarts: stats.restarts + 1, lastRestartReason: reason };
-        logEvent("tracking", `Tracker restarted: ${reason}`);
+        logEvent("tracking", `Tracker restarted: ${reason}`, "error");
+        setWarming(false);
         setTrackerStatus("loading");
       },
       onFailed: (reason) => {
         stats = { ...stats, delegate: null, lastRestartReason: reason };
-        logEvent("tracking", `Tracker stopped: ${reason}`);
+        logEvent("tracking", `Tracker stopped: ${reason}`, "error");
         setTrackerStatus("failed");
-        setCameraError("Hand tracking could not run. No signs are being detected.");
+        setProblem(cameraProblem("tracker"));
       },
       onFrame: (tracked, detectMs) => {
         stats = { ...stats, detectMs, inputSize: `${tracked.width}x${tracked.height}`, processedFrames: stats.processedFrames + 1 };
@@ -179,9 +206,8 @@ export function useGestureTracker({
           normalized: normalizeFrame(frame),
           demoLetter: null,
         };
-        if (canvasRef.current) {
-          drawFrame(canvasRef.current, frame, { mirrored: latest.current.mirrored });
-        }
+        // Drawn as tracked. A mirrored view flips the picture and this drawing together.
+        if (canvasRef.current) drawFrame(canvasRef.current, frame);
         setPacket(next);
         latest.current.onPacket?.(next);
         // Start on the frame that is already here instead of waiting for the next one.
@@ -202,7 +228,7 @@ export function useGestureTracker({
         waiting = true;
         stats = { ...stats, droppedFrames: stats.droppedFrames + 1 };
       }
-    });
+    }, () => (stats = { ...stats, repeatedFrames: stats.repeatedFrames + 1 }));
 
     // Phones pause the video when the app goes to the background.
     const resume = () => {
@@ -220,6 +246,10 @@ export function useGestureTracker({
         fps: stats.delegate ? processedInWindow * perSecond : null,
         cameraFps: cameraFrames * perSecond,
       };
+      // Turning a phone changes the picture's shape without a new stream.
+      if (video.videoWidth && (stats.camera?.width !== video.videoWidth || stats.camera.height !== video.videoHeight)) {
+        stats = { ...stats, camera: { width: video.videoWidth, height: video.videoHeight } };
+      }
       cameraFrames = 0;
       processedInWindow = 0;
       windowStart = now;
@@ -232,6 +262,7 @@ export function useGestureTracker({
       video.removeEventListener("pause", resume);
       stopFrames();
       client.dispose();
+      logEvent("tracking", "Tracking stopped");
     };
   }, [cameraActive, mode, stage]);
 
@@ -260,14 +291,16 @@ export function useGestureTracker({
   }, [cameraActive]);
 
   return {
+    stage,
     videoRef,
     canvasRef,
     mode,
     setMode: switchMode,
     trackingState,
+    phase,
     cameraActive,
     cameraStarting,
-    cameraError,
+    problem,
     cameraFacing,
     packet,
     telemetry,
@@ -275,3 +308,5 @@ export function useGestureTracker({
     stopCamera,
   };
 }
+
+export type GestureTracker = ReturnType<typeof useGestureTracker>;

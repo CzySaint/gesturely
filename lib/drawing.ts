@@ -11,6 +11,10 @@ interface Vision {
 let vision: Vision | null = null;
 let loading: Promise<unknown> | null = null;
 
+/** Blue and white differ in lightness too, so they stay apart without color vision. */
+export const HAND_COLORS = { Left: "#6EC6FF", Right: "#FFFFFF" } as const;
+const OUTLINE = "rgba(0, 0, 0, 0.55)";
+
 export interface DrawOptions {
   /** Flip horizontally to match a mirrored selfie view. Data is never mirrored. */
   mirrored?: boolean;
@@ -22,7 +26,7 @@ export interface DrawOptions {
 export function drawFrame(
   canvas: HTMLCanvasElement,
   frame: Pick<TrackedFrame, "hands" | "pose" | "face" | "width" | "height">,
-  { mirrored = false, leftColor = "#34d399", rightColor = "#22d3ee" }: DrawOptions = {}
+  { mirrored = false, leftColor = HAND_COLORS.Left, rightColor = HAND_COLORS.Right }: DrawOptions = {}
 ): void {
   if (!vision) {
     loading ??= import("@mediapipe/tasks-vision").then((loaded) => {
@@ -46,7 +50,7 @@ export function drawFrame(
 
   if (frame.face?.length) {
     const face = place(frame.face);
-    const style = { color: "rgba(161, 161, 170, 0.8)", lineWidth: width / 2 };
+    const style = { color: "rgba(185, 194, 197, 0.6)", lineWidth: width / 2 };
     for (const part of [
       HolisticLandmarker.FACE_LANDMARKS_FACE_OVAL,
       HolisticLandmarker.FACE_LANDMARKS_LIPS,
@@ -58,15 +62,17 @@ export function drawFrame(
   }
   if (frame.pose?.length) {
     draw.drawConnectors(place(frame.pose), HolisticLandmarker.POSE_CONNECTIONS, {
-      color: "rgba(250, 204, 21, 0.7)",
+      color: "rgba(185, 194, 197, 0.8)",
       lineWidth: width,
     });
   }
   for (const hand of frame.hands) {
     const points = place(hand.landmarks);
     const color = hand.handedness === "Left" ? leftColor : rightColor;
+    // A dark edge keeps the lines visible on skin and on bright walls.
+    draw.drawConnectors(points, HandLandmarker.HAND_CONNECTIONS, { color: OUTLINE, lineWidth: width * 2.2 });
     draw.drawConnectors(points, HandLandmarker.HAND_CONNECTIONS, { color, lineWidth: width });
-    draw.drawLandmarks(points, { color: "#f4f4f5", fillColor: color, lineWidth: 1, radius: width * 1.4 });
+    draw.drawLandmarks(points, { color: "#000000", fillColor: color, lineWidth: 1, radius: width * 1.3 });
   }
 }
 

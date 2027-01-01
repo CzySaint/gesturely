@@ -1,4 +1,5 @@
 import type { FrameSource, NormalizedFrame, TrackedFrame } from "./normalizeLandmarks";
+import type { FrameScheduler } from "./videoFrames";
 
 /** letters: one hand, A-Z (Stage A). words: hands, pose and face over time (Stage B). */
 export type StageName = "letters" | "words";
@@ -29,6 +30,12 @@ export interface TrackerPacket {
 
 /** Everything here is measured. null means "not measured yet", never a guess. */
 export interface TrackerTelemetry {
+  /** Picture size the camera itself reports */
+  camera: { width: number; height: number } | null;
+  /** How new camera frames are noticed in this browser */
+  scheduler: FrameScheduler | null;
+  /** Screen refreshes skipped because the picture had not changed. Always 0 with requestVideoFrameCallback. */
+  repeatedFrames: number;
   delegate: Delegate | null;
   /** Frames fully processed per second */
   fps: number | null;
@@ -49,6 +56,9 @@ export interface TrackerTelemetry {
 }
 
 export const EMPTY_TELEMETRY: TrackerTelemetry = {
+  camera: null,
+  scheduler: null,
+  repeatedFrames: 0,
   delegate: null,
   fps: null,
   cameraFps: null,
