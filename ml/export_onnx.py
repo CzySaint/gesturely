@@ -16,19 +16,20 @@ import json
 import platform
 import shutil
 import statistics
+import tempfile
 import time
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from common import REAL, ROOT, RUNS_DIR, load_dataset, split_signers
+from common import REAL, ROOT, RUNS_DIR, load_dataset, score, split_signers
 from normalize import CONFIG
 
 OPSET = 17
 MAX_ABS_DIFF = 1e-4
-# INT8 is used only if validation accuracy drops by no more than this
-MAX_INT8_DROP = 0.005
+# INT8 is used only if it gives the same answer as full precision at least this often
+MIN_INT8_AGREEMENT = 0.99
 # On unseen signers a model must beat the plain linear classifier by this much to be installed
 MIN_GAIN = 0.03
 
@@ -69,6 +70,25 @@ def cpu_milliseconds(path: Path, shape: tuple, runs: int = 50) -> float:
     return statistics.median(times[5:])
 
 
+def quantize(source: Path, target: Path) -> None:
+    from onnxruntime.quantization import QuantType, quantize_dynamic
+
+    quantize_dynamic(str(source), str(target), weight_type=QuantType.QInt8, op_types_to_quantize=["MatMul", "Gemm"])
+
+
+def deployment_cost(model, stage: str, keypoints: int) -> dict:
+    """What a model would cost in the browser. Raises if it cannot be exported."""
+    from train import frames_for
+
+    with tempfile.TemporaryDirectory() as folder:
+        fp32, int8 = Path(folder) / "fp32.onnx", Path(folder) / "int8.onnx"
+        shape = (1, frames_for(stage), keypoints, 3)
+        export(model, shape, fp32)
+        quantize(fp32, int8)
+        return {"parameters": sum(p.numel() for p in model.parameters()), "onnxBytes": fp32.stat().st_size,
+                "int8Bytes": int8.stat().st_size, "cpuMs": cpu_milliseconds(fp32, shape), "int8CpuMs": cpu_milliseconds(int8, shape)}
+
+
 def main(argv=None) -> None:
     from augment import sample_frames
     from train import frames_for, load_run
@@ -96,9 +116,13 @@ def main(argv=None) -> None:
     export(model, shape, fp32)
 
     data = load_dataset(run["data"])
-    pool = data.select(split_signers(data)[0])
-    val = pool.select(np.flatnonzero(np.isin(pool.signer, run["valSigners"]))[:2000])
-    x = sample_frames(torch.as_tensor(val.x, dtype=torch.float32), torch.as_tensor(val.length), frames, None).numpy()
+    pool_index, test_index = split_signers(data)
+
+    def clips(index):
+        part = data.select(index)
+        return sample_frames(torch.as_tensor(part.x, dtype=torch.float32), torch.as_tensor(part.length), frames, None).numpy()
+
+    x = clips(np.random.default_rng(0).permutation(pool_index)[:2000])
 
     active = session(fp32)
     worst = 0.0
@@ -110,20 +134,20 @@ def main(argv=None) -> None:
     if not worst < MAX_ABS_DIFF:
         raise SystemExit(f"ONNX and PyTorch differ by {worst:.2e}, limit {MAX_ABS_DIFF}")
 
-    from onnxruntime.quantization import QuantType, quantize_dynamic
-
     int8 = folder / "model.int8.onnx"
-    quantize_dynamic(str(fp32), str(int8), weight_type=QuantType.QInt8, op_types_to_quantize=["MatMul", "Gemm"])
-    versions = {}
-    for name, path in (("fp32", fp32), ("int8", int8)):
-        active = session(path)
-        top = np.array([run_onnx(active, clip[None])[0][0].argmax() for clip in x])
-        versions[name] = {"bytes": path.stat().st_size, "cpuMs": round(cpu_milliseconds(path, shape), 3),
-                          "validationTop1": float((top == val.y).mean())}
-    small, exact = versions["int8"], versions["fp32"]
-    use_int8 = small["bytes"] < exact["bytes"] and exact["validationTop1"] - small["validationTop1"] <= MAX_INT8_DROP
+    quantize(fp32, int8)
+    answer = lambda active, clip: run_onnx(active, clip[None])[0][0]
+    versions = {name: {"bytes": path.stat().st_size, "cpuMs": round(cpu_milliseconds(path, shape), 3)}
+                for name, path in (("fp32", fp32), ("int8", int8))}
+    small = session(int8)
+    agreement = float(np.mean([answer(active, clip).argmax() == answer(small, clip).argmax() for clip in x]))
+    versions["int8"]["sameAnswerAsFp32"] = agreement
+    use_int8 = versions["int8"]["bytes"] < versions["fp32"]["bytes"] and agreement >= MIN_INT8_AGREEMENT
     chosen = "int8" if use_int8 else "fp32"
     source = int8 if use_int8 else fp32
+    # Report the file that ships, not the PyTorch model it came from.
+    shipped = score(np.stack([answer(small if use_int8 else active, clip) for clip in clips(test_index)]), data.y[test_index], data.labels)
+    evaluation.update({k: shipped[k] for k in ("top1", "top3", "macroF1", "worstClass", "worstClassF1")})
 
     # A content hash in the version and file name keeps browsers from mixing old and new files.
     digest = hashlib.sha256(source.read_bytes()).hexdigest()[:8]
@@ -136,7 +160,7 @@ def main(argv=None) -> None:
         "temperature": evaluation["temperature"], "threshold": evaluation["threshold"],
         "precision": chosen, "onnxMaxAbsDiff": worst, "versions": versions, "labelSource": meta["labelSource"],
         "evaluation": {k: evaluation[k] for k in (
-            "samples", "signers", "top1", "top3", "macroF1", "worstClass", "worstClassF1", "signerSpread",
+            "samples", "signers", "trainingSigners", "top1", "top3", "macroF1", "worstClass", "worstClassF1", "signerSpread",
             "byActiveHand", "baseline", "calibrationError", "thresholdReachedTarget", "acceptedShare", "acceptedPrecision")},
         "limits": (["Letter labels were found by a machine. Confirm accuracy on isolated /record letters from signers who were not in training.",
                     "J and Z need movement and are left out."] if args.stage == "letters" else

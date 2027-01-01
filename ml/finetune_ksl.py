@@ -5,8 +5,7 @@
     python3 ml/evaluate.py words --run ml/runs/ksl-words
 
 Keeps the encoder, replaces the vocabulary head, and trains both, the encoder more slowly.
-The data must come from fluent KSL signers who consented, with the dialect recorded. The
-Maseno KSL pose dataset has 33 body points and no hands, so it does not fit this encoder.
+The data must come from fluent KSL signers who consented, with the dialect recorded.
 """
 from __future__ import annotations
 
@@ -14,11 +13,8 @@ import argparse
 import json
 from pathlib import Path
 
-import numpy as np
-
 from common import EXPERIMENTS, REAL, RUNS_DIR, load_dataset, log_experiment, signer_folds, split_signers
-from models import build_model
-from train import TrainConfig, frames_for, load_run, save_run, train_model
+from train import TrainConfig, build, load_run, save_run, train_model
 
 HEAD = "head.weight"
 
@@ -40,8 +36,9 @@ def main(argv=None) -> None:
         if data.meta[key] != run["meta"][key]:
             parser.error(f"{key} differs from the encoder's: {data.meta[key]} and {run['meta'][key]}")
 
-    config = TrainConfig(run["config"]["model"], epochs=args.epochs, learning_rate=1e-3, dropout=run["config"]["dropout"])
-    model = build_model(config.model, len(data.labels), data.meta["useZ"], data.x.shape[2], frames_for("words"), config.dropout)
+    config = TrainConfig(run["config"]["model"], epochs=args.epochs, learning_rate=1e-3, dropout=run["config"]["dropout"],
+                         motion=run["config"]["motion"])
+    model = build(config, data)
     encoder = {k: v for k, v in run["state"].items() if k != HEAD}
     missing, unexpected = model.load_state_dict(encoder, strict=False)
     assert missing == [HEAD] and not unexpected
@@ -54,8 +51,8 @@ def main(argv=None) -> None:
 
     pool = data.select(split_signers(data)[0])
     fit, val = signer_folds(pool, 3)[0]
-    model, metrics = train_model(pool.select(fit), pool.select(val), config, model=model, param_groups=groups)
-    save_run(args.out, model, config, data, args.data, np.unique(pool.signer[val]))
+    model, metrics, logits = train_model(pool.select(fit), pool.select(val), config, model=model, param_groups=groups)
+    save_run(args.out, model, config, data, args.data, (logits, pool.y[val]))
     if data.meta["trainingData"] == REAL:
         log_experiment({"kind": "finetune-ksl", "from": str(args.from_run), "model": config.model, **metrics}, EXPERIMENTS)
     print(json.dumps(metrics, indent=2))

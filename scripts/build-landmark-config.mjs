@@ -22,6 +22,16 @@ const NOSE = [1, 2, 98, 327];
 const SUBSETS = {
   // 42 hands + all 33 pose + 8 face anchors (forehead, brow gap, nose, chin, cheeks, sides)
   holistic83: { pose: range(0, 33), face: [10, 9, 1, 152, 50, 280, 234, 454] },
+  // 42 hands + 12 arm points + 64 mouth, nose and eyebrow points
+  holistic118: {
+    pose: range(11, 12),
+    face: [
+      ...points(H.FACE_LANDMARKS_LIPS),
+      ...NOSE,
+      ...points(H.FACE_LANDMARKS_LEFT_EYEBROW),
+      ...points(H.FACE_LANDMARKS_RIGHT_EYEBROW),
+    ],
+  },
   // 42 hands + 12 arm points + 76 mouth, nose and eye points
   holistic130: {
     pose: range(11, 12),

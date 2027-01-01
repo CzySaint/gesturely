@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +30,8 @@ KAGGLE_TYPES = {"face": "face", "left_hand": "leftHand", "pose": "pose", "right_
 UNION = sorted({i for s in CONFIG["stageB"]["subsets"].values() for i in s["legacy543_to_subset"]})
 # J and Z are drawn in the air, so one still frame cannot show them. They belong to Stage B.
 MOVING_LETTERS = {"J", "Z"}
+# Older versions whose takes are still good, because training normalizes the raw points again.
+RECOMPUTED_VERSIONS = {"wrist-palm-aspect-v3"}
 ASPECTS = np.exp(np.linspace(np.log(0.4), np.log(2.5), 85))
 
 
@@ -48,14 +52,14 @@ def read_asl_signs(path: Path) -> np.ndarray:
     return out[:, UNION]
 
 
-def read_signer(root: Path, group, participant, cache: Path | None) -> list[np.ndarray]:
+def read_signer(root: Path, group, participant, cache: Path | None, workers) -> list[np.ndarray]:
     """All clips of one signer. Thousands of small files are slow to open, so keep a copy."""
     file = cache / f"{participant}.npz" if cache else None
     if file and file.exists():
         with np.load(file) as f:
             if list(f["paths"]) == list(group["path"]):
                 return np.split(f["points"], f["ends"][:-1])
-    clips = [read_asl_signs(root / path) for path in group["path"]]
+    clips = list(workers.map(read_asl_signs, [root / path for path in group["path"]], chunksize=32))
     if file:
         cache.mkdir(parents=True, exist_ok=True)
         np.savez(file, points=np.concatenate(clips), ends=np.cumsum([len(c) for c in clips]), paths=group["path"].to_numpy(str))
@@ -82,11 +86,16 @@ def estimate_aspect(hands: np.ndarray) -> float:
     return float(ASPECTS[ratios.std(axis=1).sum(axis=1).argmin()])
 
 
-def pack(frames: np.ndarray, max_frames: int) -> tuple[np.ndarray, int]:
-    """Pad to max_frames, or sample evenly if longer."""
+def shorten(frames: np.ndarray, max_frames: int) -> np.ndarray:
     if len(frames) > max_frames:
         frames = frames[resample_indices(len(frames), max_frames)]
-    out = np.zeros((max_frames, *frames.shape[1:]), np.float32)
+    return frames.astype(np.float16)
+
+
+def pack(frames: np.ndarray, max_frames: int) -> tuple[np.ndarray, int]:
+    """Pad to max_frames, or sample evenly if longer."""
+    frames = shorten(frames, max_frames)
+    out = np.zeros((max_frames, *frames.shape[1:]), np.float16)
     out[: len(frames)] = frames
     return out, len(frames)
 
@@ -96,34 +105,35 @@ def prepare_words(args) -> Dataset:
 
     subset = args.subset or CONFIG["stageB"]["activeSubset"]
     index_map = [UNION.index(i) for i in CONFIG["stageB"]["subsets"][subset]["legacy543_to_subset"]]
-    rows: list[tuple] = []  # frames, length, label, signer, active hand
+    rows: list[tuple] = []  # frames, label, signer, active hand
 
     def add(raw, label, signer, width, height):
         present = hand_present(raw)
         seen = present.any(axis=1)  # the app also drops frames without hands
         if seen.sum() < args.min_frames:
             return False
-        frames, length = pack(normalize_subset(raw[seen], subset, width, height, args.use_z), args.max_frames)
+        frames = shorten(normalize_subset(raw[seen], subset, width, height, args.use_z), args.max_frames)
         active = "Left" if present[:, 0].sum() > present[:, 1].sum() else "Right"
-        rows.append((frames, length, label, signer, active))
+        rows.append((frames, label, signer, active))
         return True
 
     skipped = Counter()
     if args.kaggle_dir:
         root = Path(args.kaggle_dir)
         table = pd.read_csv(root / "train.csv")
+        names = {p["kaggleLabel"]: p["gloss"] for p in load_prompts("asl") if p.get("kaggleLabel")}
+        missing = set(names) - set(table["sign"])
+        if missing:
+            raise ValueError(f"These kaggleLabel values are not in the dataset: {sorted(missing)}")
         if args.all_signs:
-            names = {sign: sign.upper() for sign in table["sign"].unique()}
-        else:
-            names = {p["kaggleLabel"]: p["gloss"] for p in load_prompts("asl") if p.get("kaggleLabel")}
-            missing = set(names) - set(table["sign"])
-            if missing:
-                raise ValueError(f"These kaggleLabel values are not in the dataset: {sorted(missing)}")
-        table = table[table["sign"].isin(names)]
+            # The app's signs keep their gloss, so a pretrained head can be reused by name.
+            names = {sign: names.get(sign, f"kaggle:{sign}") for sign in table["sign"].unique()}
+        workers = ProcessPoolExecutor(os.cpu_count())  # starts its processes only when something is not cached
         for participant, group in table.groupby("participant_id"):
             if args.limit_per_signer:
                 group = group.sample(min(len(group), args.limit_per_signer), random_state=0)
-            clips = [clip[:, index_map] for clip in read_signer(root, group, participant, args.cache)]
+            # Always read all of a signer's clips, so the frame shape and cache never depend on the word list.
+            clips = [clip[:, index_map] for clip in read_signer(root, group, participant, args.cache, workers)]
             if args.aspect:
                 aspect = args.aspect
             else:
@@ -131,21 +141,22 @@ def prepare_words(args) -> Dataset:
                 hands = hands[np.isfinite(hands).all(axis=(1, 2))]
                 if len(hands) == 0:
                     continue
-                aspect = estimate_aspect(hands[:20000])
+                aspect = estimate_aspect(hands[:: -(-len(hands) // 20000)])
             print(f"signer {participant}: {len(clips)} clips, aspect {aspect:.2f}", flush=True)
             for clip, sign in zip(clips, group["sign"]):
-                if not add(clip, names[sign], f"kaggle-{participant}", aspect, 1.0):
+                if sign in names and not add(clip, names[sign], f"kaggle-{participant}", aspect, 1.0):
                     skipped["too few frames with hands"] += 1
+        workers.shutdown()
 
     for take, frames in read_takes(args, tracker="words"):
         outputs = [f for f in frames if f["holistic"] is not None and any(f["slotPresent"])]
         if len(outputs) < args.min_frames:
             skipped["take without body tracking"] += 1
             continue
-        clip, length = pack(np.stack([f["holistic"].reshape(-1, 3) for f in outputs]), args.max_frames)
+        clip = shorten(np.stack([f["holistic"].reshape(-1, 3) for f in outputs]), args.max_frames)
         lefts = sum(f["slotPresent"][0] for f in outputs)
         rights = sum(f["slotPresent"][1] for f in outputs)
-        rows.append((clip, length, take["label"], take["metadata"]["signerId"], "Left" if lefts > rights else "Right"))
+        rows.append((clip, take["label"], take["metadata"]["signerId"], "Left" if lefts > rights else "Right"))
     return build(rows, args, stage="words", subset=subset, skipped=skipped, label_source="dataset")
 
 
@@ -157,14 +168,17 @@ def prepare_letters(args) -> Dataset:
             use_z = CONFIG["useZ"] if args.use_z is None else args.use_z
             for x, label, signer, hand in zip(f["xz" if use_z else "x"], f["label"], f["signer"], f["hand"]):
                 if str(label) not in MOVING_LETTERS:
-                    rows.append((x.reshape(1, LANDMARKS, 3), 1, str(label), str(signer), str(hand)))
+                    rows.append((x.reshape(1, LANDMARKS, 3), str(label), str(signer), str(hand)))
+        # Common letters would otherwise fill most of the data.
+        order, seen = np.random.default_rng(0).permutation(len(rows)), Counter()
+        rows = [rows[i] for i in order if not seen.update([rows[i][1]]) and seen[rows[i][1]] <= args.per_class]
         aligned = True
     for take, frames in read_takes(args, tracker="letters"):
         if len(take["label"]) != 1 or take["label"] in MOVING_LETTERS:
             continue
         for frame in frames[:: args.take_stride]:
             if any(frame["slotPresent"]):
-                rows.append((frame["stageA63"].reshape(1, LANDMARKS, 3), 1, take["label"],
+                rows.append((frame["stageA63"].reshape(1, LANDMARKS, 3), take["label"],
                              take["metadata"]["signerId"], frame["primaryHandedness"]))
     source = "ctc-forced-alignment + recorded" if aligned and args.takes else (
         "ctc-forced-alignment" if aligned else "recorded")
@@ -177,6 +191,8 @@ def read_takes(args, tracker: str):
     for path in args.takes:
         data = json.loads(Path(path).read_text())
         for take in data.get("takes", [data]):
+            if take.get("normalizerVersion") in RECOMPUTED_VERSIONS:
+                take = {**take, "normalizerVersion": CONFIG["normalizerVersion"]}
             check_take(take, allowed, require_consent=not args.smoke_test)
             if take["language"] == args.language and take.get("tracker") == tracker:
                 yield take, [normalize_frame(f, use_z=args.use_z, subset=args.subset) for f in take["frames"]]
@@ -185,14 +201,19 @@ def read_takes(args, tracker: str):
 def build(rows, args, stage, subset, skipped, label_source) -> Dataset:
     if not rows:
         raise SystemExit("No usable recordings found")
-    labels = sorted({row[2] for row in rows})
+    frames, names, signers, hands = zip(*rows)
+    labels = sorted(set(names))
     lookup = {label: i for i, label in enumerate(labels)}
+    # All 250 signs are several GB, so pad into one half-precision array instead of stacking copies.
+    x = np.zeros((len(rows), args.max_frames if stage == "words" else 1, *frames[0].shape[1:]), np.float16)
+    for i, clip in enumerate(frames):
+        x[i, : len(clip)] = clip
     data = Dataset(
-        x=np.stack([row[0] for row in rows]).astype(np.float32),
-        length=np.array([row[1] for row in rows]),
-        y=np.array([lookup[row[2]] for row in rows]),
-        signer=np.array([row[3] for row in rows]),
-        hand=np.array([row[4] for row in rows]),
+        x=x,
+        length=np.array([len(clip) for clip in frames]),
+        y=np.array([lookup[name] for name in names]),
+        signer=np.array(signers),
+        hand=np.array(hands),
         labels=labels,
         meta={
             "stage": stage, "subset": subset, "useZ": CONFIG["useZ"] if args.use_z is None else args.use_z,
@@ -248,6 +269,7 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("--limit-per-signer", type=int)
         else:
             p.add_argument("--alignments", type=Path)
+            p.add_argument("--per-class", type=int, default=8000, help="most aligned examples of one letter")
             p.add_argument("--take-stride", type=int, default=3, help="neighbouring frames are near copies")
     return root
 

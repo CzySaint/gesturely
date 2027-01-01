@@ -24,7 +24,7 @@ import export_onnx
 import finetune_ksl
 import preflight
 import search
-from augment import AugmentConfig, augment, mirror, mirror_order, sample_frames
+from augment import AugmentConfig, augment, cut_mix, mirror, mirror_order, sample_frames
 from common import ROOT, load_dataset, split_signers
 from models import LETTER_MODELS, WORD_MODELS, build_model
 from normalize import CONFIG, resample_indices
@@ -53,7 +53,7 @@ def rigid_hands(count: int, aspect: float) -> np.ndarray:
 
 
 def fake_asl_signs(root: Path) -> None:
-    signs = [p["kaggleLabel"] for p in data_prep.load_prompts("asl") if p.get("kaggleLabel")]
+    signs = [p["kaggleLabel"] for p in data_prep.load_prompts("asl") if p.get("kaggleLabel")] + ["elephant", "zebra"]
     rows = []
     for signer in range(SIGNERS):
         for i, sign in enumerate(signs):
@@ -111,11 +111,30 @@ def check_pieces() -> None:
     for names, keypoints, frames in ((LETTER_MODELS, 21, 1), (WORD_MODELS, 130, 32)):
         for name in names:
             for use_z in (False, True):
-                model = build_model(name, 7, use_z, keypoints, frames)
+                model = build_model(name, 7, use_z, keypoints, frames, motion=2 if use_z else 0)
                 logits, embedding = model(torch.randn(4, frames, keypoints, 3), torch.ones(4, frames))
                 logits.sum().backward()
                 assert logits.shape == (4, 7) and torch.allclose(embedding.norm(dim=1), torch.ones(4))
                 assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters()), name
+
+    # A still hand that vanishes for one frame has not moved.
+    still = torch.randn(1, 1, 83, 3).expand(1, 8, 83, 3).clone()
+    still[:, 4, :21] = 0
+    stem = build_model("pool", 7, True, 83, 8, motion=2).stem
+    seen = []
+    stem.project.register_forward_pre_hook(lambda _, inputs: seen.append(inputs[0]))
+    stem(still, torch.ones(1, 8))
+    assert (seen[0][..., 83 * 3:-2] == 0).all(), "a hidden hand counts as movement"
+    mixed, other, share = cut_mix(x)
+    swapped = [torch.equal(mixed[:, t], x[other][:, t]) and not torch.equal(mixed[:, t], x[:, t]) for t in range(x.shape[1])]
+    assert torch.equal(other, torch.arange(len(x))) or sum(swapped) == round(share * x.shape[1]), "CutMix label share is wrong"
+
+    def result(top1, parameters):
+        return search.Result(Path("a"), None, parameters, True, {str(i): top1 + 0.01 * (i % 2) for i in range(6)})
+
+    small, similar, large, clear = result(0.8, 100), result(0.802, 105), result(0.805, 1000), result(0.85, 2000)
+    assert search.promote([large, small]) is small, "a larger model won without a clear gain"
+    assert search.promote([small, similar]) is similar and search.promote([large, clear, small]) is clear
 
     # A known path: A, blank, A, B. The repeated letter must be kept apart by the blank.
     log_probs = np.log(np.full((4, 3), 0.05))
@@ -186,8 +205,9 @@ def main() -> None:
         for stage, inputs in (("letters", letters), ("words", files)):
             step(f"{stage}: one-epoch search, evaluation and export")
             run = tmp / "runs" / stage
-            search.main([stage, "--data", *map(str, inputs), "--epochs", "1", "--folds", "2", "--finalists", "1",
-                         "--max-minutes", "5", "--log", str(log), "--out", str(run)])
+            search.main([stage, "--data", *map(str, inputs), "--epochs", "1", "--folds", "2", "--pretrain-epochs", "1",
+                         "--max-minutes", "5", "--log", str(log), "--out", str(run),
+                         *(["--signs-dir", str(tmp / "asl-signs"), "--cache", str(tmp / "clips")] if stage == "words" else [])])
             evaluate.main([stage, "--run", str(run)])
             export_onnx.main([stage, "--run", str(run), "--root", str(app)])
             browser_check(stage, run, app / "public" / "models")
@@ -200,7 +220,7 @@ def main() -> None:
 
         step("KSL fine-tuning")
         run = tmp / "runs" / "words"
-        source = load_dataset(torch.load(run / "best.pt")["data"])
+        source = load_dataset(torch.load(run / "best.pt", map_location="cpu")["data"])
         ksl = source.select(np.flatnonzero(source.y < 6))
         ksl.labels, ksl.meta = ksl.labels[:6], {**ksl.meta, "language": "ksl"}
         ksl.save(tmp / "ksl.npz")
@@ -208,7 +228,9 @@ def main() -> None:
 
         trials = [json.loads(line) for line in log.read_text().splitlines()]
         needed = {"model", "parameters", "features", "augmentation", "seed", "top1", "top3", "macroF1", "worstClassF1",
-                  "onnxBytes", "cpuMs", "confusedPairs"}
+                  "onnxBytes", "int8Bytes", "cpuMs", "confusedPairs", "lossGap", "trainTop1", "tier", "motion"}
+        assert not [t for t in trials if t["kind"] == "failed"], "a trial failed"
+        assert {"features", "motion", "model", "recipe", "pretrained"} <= {t["kind"] for t in trials}
         assert all(needed <= set(t) for t in trials if t["kind"] != "baseline")
         assert {t["trainingData"] for t in trials} == {"synthetic-smoke-test"}
         assert json.loads((app / "config" / "metrics.json").read_text())["words"] is None

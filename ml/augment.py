@@ -68,7 +68,8 @@ def augment(x, config: AugmentConfig, subset: str | None = None, mirror_safe=Non
         torch.stack([cos * sx, -sin * sy + shear], -1), torch.stack([sin * sx, cos * sy], -1),
     ], 1)
     xy = torch.einsum("bij,btkj->btki", matrix, x[..., :2])
-    xy = xy + torch.randn(xy.shape, device=x.device, generator=generator) * config.jitter * config.strength
+    # One offset per point and clip: noise that changed every frame would look like fast movement.
+    xy = xy + torch.randn(batch, 1, points, 2, device=x.device, generator=generator) * config.jitter * config.strength
     # Keep missing points at exactly zero, which is how the model knows they are missing.
     x = torch.cat([xy, x[..., 2:]], -1) * present
 
@@ -86,6 +87,20 @@ def augment(x, config: AugmentConfig, subset: str | None = None, mirror_safe=Non
             keep[drop, :, segment["start"]:segment["start"] + segment["count"]] = 0
         keep[rand(batch, frames) < config.frame_dropout * config.strength / 2] = 0
     return x * keep
+
+
+def cut_mix(x, generator=None):
+    """Replace one stretch of time in every clip with the same stretch of another clip.
+
+    Returns (clips, index of the other clip, share of the time that was replaced).
+    """
+    frames = x.shape[1]
+    length = int(torch.randint(frames // 8, frames // 2 + 1, (1,), generator=generator))
+    start = int(torch.randint(0, frames - length + 1, (1,), generator=generator))
+    other = torch.randperm(len(x), device=x.device, generator=generator)
+    mixed = x.clone()
+    mixed[:, start:start + length] = x[other, start:start + length]
+    return mixed, other, length / frames
 
 
 def mirror(x, subset: str):

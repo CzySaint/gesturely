@@ -16,7 +16,10 @@ from pathlib import Path
 import numpy as np
 
 from data_prep import KAGGLE_TYPES, LEGACY, UNION, load_prompts, read_asl_signs
+from export_onnx import deployment_cost
+from models import LETTER_MODELS, WORD_MODELS, build_model
 from normalize import CONFIG, LANDMARKS
+from train import frames_for
 
 COUNTS = {"face": 468, "left_hand": 21, "pose": 33, "right_hand": 21}
 
@@ -55,6 +58,23 @@ def check_maps() -> None:
             groups = {g for g, _ in old[segment["start"]:segment["start"] + segment["count"]]}
             need(groups == {segment["name"]}, f"{subset} segment {segment['name']} holds {groups}")
         print(f"{subset}: {len(old)} points match between the 543 and 553 layouts")
+
+
+def check_exports() -> None:
+    """Prove that this machine's PyTorch can export every candidate before training any of them."""
+    import onnx
+    import onnxruntime
+    import torch
+
+    print(f"torch {torch.__version__}, onnx {onnx.__version__}, onnxruntime {onnxruntime.__version__}")
+    most = max(s["keypoints"] for s in CONFIG["stageB"]["subsets"].values())
+    for stage, names, points in (("letters", LETTER_MODELS, LANDMARKS), ("words", WORD_MODELS, most)):
+        for name in names:
+            try:
+                cost = deployment_cost(build_model(name, 39, True, points, frames_for(stage), motion=2), stage, points)
+            except Exception as error:
+                need(False, f"{name} cannot be exported: {error}")
+            print(f"{stage} {name}: {cost['parameters'] / 1e6:.2f} M parameters, INT8 {cost['int8Bytes'] / 1e6:.2f} MB, {cost['int8CpuMs']:.1f} ms")
 
 
 def check_signs(root: Path) -> None:
@@ -107,6 +127,7 @@ def main(argv=None) -> None:
     np.set_printoptions(precision=3)
     machine()
     check_maps()
+    check_exports()
     check_signs(args.signs)
     check_spelling(args.spelling)
     print("PREFLIGHT PASSED")

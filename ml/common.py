@@ -1,6 +1,7 @@
 """Shared pieces of the training pipeline: datasets, signer splits, metrics and logging."""
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ EXPERIMENTS = ROOT / "ml" / "experiments.jsonl"
 REAL = "real"
 SYNTHETIC = "synthetic-smoke-test"
 NO_SIGN = "_"
+TEST_SHARE = 0.25
 
 
 @dataclass
@@ -43,7 +45,7 @@ class Dataset:
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(path, x=self.x.astype(np.float16), length=self.length, y=self.y,
+        np.savez(path, x=self.x.astype(np.float16), length=self.length, y=self.y,
                             signer=self.signer, hand=self.hand,
                             info=json.dumps({"labels": self.labels, "meta": self.meta}))
 
@@ -57,14 +59,23 @@ def load_dataset(path) -> Dataset:
     return data
 
 
-def split_signers(data: Dataset, test_fraction: float = 0.2, seed: int = 0):
+def test_signers(signers) -> list[str]:
+    """The people held out for the final test.
+
+    Chosen from a hash of each name, so the letter aligner, every data file and later
+    recordings all leave out the same people, whoever else is in the data.
+    """
+    draw = lambda s: int(hashlib.md5(s.encode()).hexdigest()[:8], 16) / 2**32
+    ranked = sorted({str(s) for s in signers}, key=draw)
+    if len(ranked) < 3:
+        raise ValueError(f"Need at least 3 signers to train, tune and test separately, got {len(ranked)}")
+    count = sum(draw(s) < TEST_SHARE for s in ranked)
+    return ranked[: min(max(1, count), len(ranked) - 2)]
+
+
+def split_signers(data: Dataset):
     """Hold out whole signers. Test signers are used once, by evaluate.py, never for tuning."""
-    signers = np.unique(data.signer)
-    if len(signers) < 3:
-        raise ValueError(f"Need at least 3 signers to train, tune and test separately, got {len(signers)}")
-    count = min(max(1, round(len(signers) * test_fraction)), len(signers) - 2)
-    test = np.random.default_rng(seed).permutation(signers)[:count]
-    is_test = np.isin(data.signer, test)
+    is_test = np.isin(data.signer, test_signers(data.signer))
     return np.flatnonzero(~is_test), np.flatnonzero(is_test)
 
 

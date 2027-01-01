@@ -1,49 +1,81 @@
 """Bounded model search. Logs every trial to ml/experiments.jsonl.
 
-    python3 ml/search.py words --data ml/data/words-83.npz ml/data/words-130.npz --max-minutes 240
+    python3 ml/search.py words --data ml/data/words-*.npz --max-minutes 240
 
-1. Screen every model on every data file (feature set) with one signer fold.
-2. Compare the best few with several folds and two augmentation strengths.
-3. Keep the best mean macro-F1 on unseen signers among models that fit the size and speed
-   limits, train it once more and save it to ml/runs/<stage>.
-The test signers are never used here.
+Every option is trained once per signer fold, so each training signer is scored by a model that
+never saw them. One question at a time, always starting from the best answer so far:
+
+1. Features: which landmarks, depth or not, and (words) positions, velocity, acceleration.
+2. Model: a linear or pooling baseline, then larger tiers.
+3. Recipe: weaker or stronger augmentation.
+4. Words with --signs-dir: first learn all 250 signs, including one larger model.
+
+A larger model wins only if it is clearly better for the same unseen signers (see promote()).
+The winner is trained again on all training signers. The test signers are never used here.
 """
 from __future__ import annotations
 
 import argparse
 import json
-import statistics
-import tempfile
 import time
-from collections import defaultdict
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier
 
-from common import DATA_DIR, EXPERIMENTS, RUNS_DIR, load_dataset, log_experiment, score, signer_folds, split_signers
-from export_onnx import cpu_milliseconds, export
-from models import LETTER_MODELS, WORD_MODELS
-from train import TrainConfig, frames_for, save_run, train_model
+import data_prep
+from common import DATA_DIR, EXPERIMENTS, RUNS_DIR, SYNTHETIC, load_dataset, log_experiment, score, signer_folds, split_signers
+from export_onnx import deployment_cost
+from models import LETTER_MODELS, TIERS, WORD_MODELS
+from train import TrainConfig, fit, save_run
 
-# Letters run on every frame, words once per sign.
-LIMITS = {"letters": {"bytes": 2_000_000, "ms": 5.0}, "words": {"bytes": 20_000_000, "ms": 50.0}}
+# Download size of the INT8 file. Speed is logged but not a limit here, because the other
+# training job shares this machine's processor.
+MAX_BYTES = {"letters": 2_000_000, "words": 15_000_000}
+START = {"letters": "mlp-128x128", "words": "conv-transformer-1"}
+# A model this much larger counts as larger, and must then win by at least MIN_GAIN.
+LARGER = 1.1
+MIN_GAIN = 0.01
 
 
-def deployment_cost(model, stage: str, keypoints: int) -> dict:
-    with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / "model.onnx"
-        shape = (1, frames_for(stage), keypoints, 3)
-        export(model, shape, path)
-        return {"parameters": sum(p.numel() for p in model.parameters()), "onnxBytes": path.stat().st_size,
-                "cpuMs": cpu_milliseconds(path, shape)}
+@dataclass
+class Result:
+    path: Path
+    config: TrainConfig
+    parameters: int
+    fits: bool
+    per_signer: dict = field(default_factory=dict)  # top-1 of each unseen signer
+    folds: list = field(default_factory=list)  # metrics of each fold
+    logits: list = field(default_factory=list)
+    truth: list = field(default_factory=list)
+
+    @property
+    def top1(self) -> float:
+        return float(np.mean(list(self.per_signer.values())))
+
+
+def advantage(a: Result, b: Result) -> tuple[float, float]:
+    """How much better a is than b for the same signers: (mean, standard error)."""
+    gains = np.array([a.per_signer[s] - b.per_signer[s] for s in b.per_signer])
+    return float(gains.mean()), float(gains.std(ddof=1) / len(gains) ** 0.5) if len(gains) > 1 else 0.0
+
+
+def promote(results: list[Result]) -> Result:
+    """Start from the smallest model. A larger one replaces it only if its gain is above both
+    MIN_GAIN and the noise between signers. Among models of similar size the best mean wins."""
+    winner, *others = sorted((r for r in results if r.fits), key=lambda r: r.parameters)
+    for other in others:
+        gain, error = advantage(other, winner)
+        if gain > (max(MIN_GAIN, error) if other.parameters > LARGER * winner.parameters else 0):
+            winner = other
+    return winner
 
 
 def forest_baseline(train, val) -> dict:
     """A reference point only: forests are not exported to the browser."""
-    x = lambda d: d.x[np.arange(len(d)), 0].reshape(len(d), -1).astype(np.float32)
-    forest = RandomForestClassifier(200, max_depth=24, n_jobs=-1, random_state=0).fit(x(train), train.y)
+    x = lambda d: d.x[:, 0].reshape(len(d), -1).astype(np.float32)
+    forest = RandomForestClassifier(200, max_depth=24, min_samples_leaf=5, n_jobs=2, random_state=0).fit(x(train), train.y)
     scores = np.full((len(val), len(train.labels)), -1.0)
     scores[:, forest.classes_] = forest.predict_proba(x(val))
     return score(scores, val.y, val.labels)
@@ -55,12 +87,14 @@ def main(argv=None) -> None:
     parser.add_argument("--data", type=Path, nargs="+")
     parser.add_argument("--max-minutes", type=float, default=240)
     parser.add_argument("--epochs", type=int, default=60)
+    parser.add_argument("--pretrain-epochs", type=int, default=30)
     parser.add_argument("--folds", type=int, default=3)
-    parser.add_argument("--finalists", type=int, default=3)
+    parser.add_argument("--signs-dir", help="asl-signs folder, to also try learning all 250 signs first")
+    parser.add_argument("--cache", type=Path, help="decoded clips kept by data_prep.py")
     parser.add_argument("--log", type=Path, default=EXPERIMENTS)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
-    stage, limits = args.stage, LIMITS[args.stage]
+    stage = args.stage
     deadline = time.time() + args.max_minutes * 60
 
     pools, full = {}, {}
@@ -68,64 +102,117 @@ def main(argv=None) -> None:
         data = load_dataset(path)
         if data.meta["stage"] != stage:
             parser.error(f"{path} holds {data.meta['stage']} data")
-        # The split depends only on the signer names, so every file holds out the same people.
         full[path], pools[path] = data, data.select(split_signers(data)[0])
-    if len({tuple(np.unique(d.signer)) for d in full.values()}) > 1:
-        parser.error("The data files contain different signers, so their results cannot be compared")
+    if len({(len(d), *np.unique(d.signer)) for d in full.values()}) > 1:
+        parser.error("The data files contain different clips or signers, so their results cannot be compared")
 
-    results = defaultdict(list)
-    costs = {}
+    results: dict[tuple, Result] = {}
+    wide: dict[Path, object] = {}
+    costs: dict[tuple, dict] = {}
+    slowest = 0.0
 
-    def trial(path, config: TrainConfig, fold: int, kind: str):
-        pool = pools[path]
-        fit, val = signer_folds(pool, args.folds)[fold]
-        model, metrics = train_model(pool.select(fit), pool.select(val), config, deadline=deadline)
-        cost = deployment_cost(model.cpu(), stage, pool.x.shape[2])
-        fits = cost["onnxBytes"] <= limits["bytes"] and cost["cpuMs"] <= limits["ms"]
-        log_experiment({"kind": kind, "stage": stage, "features": Path(path).stem, "useZ": pool.meta["useZ"],
-                        "subset": pool.meta["subset"], "trainingData": pool.meta["trainingData"], "fold": fold,
-                        **asdict(config), **metrics, **cost, "fitsLimits": fits}, args.log)
-        print(f"{kind} {Path(path).stem} {config.model} aug={config.augmentation} fold={fold} "
-              f"macroF1={metrics['macroF1']:.3f} {cost['onnxBytes'] / 1000:.0f} kB {cost['cpuMs']:.2f} ms", flush=True)
-        key = (path, config.model, config.augmentation)
-        results[key].append(metrics["macroF1"])
-        costs[key] = fits
-        return model, metrics, val
+    def run(question: str, path: Path, config: TrainConfig) -> Result | None:
+        """Train one option on every fold. None if it failed or time ran out."""
+        nonlocal slowest
+        if (path, config) in results:
+            return results[path, config]
+        pool, result = pools[path], None
+        for fold, (fitted, val_index) in enumerate(signer_folds(pool, args.folds)):
+            if time.time() + slowest > deadline:
+                print(f"No time left for {config.model} ({question})", flush=True)
+                return None
+            started = time.time()
+            entry = {"kind": question, "stage": stage, "tier": TIERS[config.model], "features": Path(path).stem,
+                     "useZ": pool.meta["useZ"], "subset": pool.meta["subset"], "trainingData": pool.meta["trainingData"],
+                     "fold": fold, **asdict(config)}
+            try:
+                val = pool.select(val_index)
+                model, metrics, logits = fit(pool.select(fitted), val, config, wide.get(path))
+                key = (path, config.model, config.motion)
+                if key not in costs:
+                    costs[key] = deployment_cost(model, stage, pool.x.shape[2])
+            except (RuntimeError, FloatingPointError) as error:  # out of memory, bad export, loss not finite
+                log_experiment({**entry, "kind": "failed", "question": question, "error": str(error)[:300]}, args.log)
+                print(f"FAILED {config.model}: {str(error)[:300]}", flush=True)
+                return None
+            cost = costs[key]
+            fits = cost["int8Bytes"] <= MAX_BYTES[stage]
+            result = result or Result(path, config, cost["parameters"], fits)
+            right = logits.argmax(axis=1) == val.y
+            result.per_signer.update({str(s): float(right[val.signer == s].mean()) for s in np.unique(val.signer)})
+            result.folds.append(metrics)
+            result.logits.append(logits)
+            result.truth.append(val.y)
+            log_experiment({**entry, **metrics, **cost, "fitsLimits": fits}, args.log)
+            slowest = max(slowest, time.time() - started)
+            print(f"{question}: {Path(path).stem} {config.model} motion={config.motion} aug={config.augmentation} "
+                  f"pretrain={config.pretrain_epochs} fold={fold} top1={metrics['top1']:.3f} macroF1={metrics['macroF1']:.3f} "
+                  f"gap={metrics['lossGap']:.2f} {cost['int8Bytes'] / 1000:.0f} kB {cost['cpuMs']:.2f} ms "
+                  f"{metrics['stepMs']:.0f} ms/step", flush=True)
+        results[path, config] = result
+        return result
 
-    names = LETTER_MODELS if stage == "letters" else WORD_MODELS
-    base = TrainConfig(next(iter(names)), epochs=args.epochs)
+    def best(options) -> Result:
+        done = [r for r in options if r is not None and r.fits]
+        if not done:
+            raise SystemExit("No model finished within the time and size limits")
+        return promote(done)
+
+    base = TrainConfig(START[stage], epochs=args.epochs, batch_size=1024 if stage == "letters" else 256,
+                       learning_rate=2e-3 if stage == "letters" else 1e-3)
     if stage == "letters":
         for path, pool in pools.items():
-            fit, val = signer_folds(pool, args.folds)[0]
+            fitted, val = signer_folds(pool, args.folds)[0]
             log_experiment({"kind": "baseline", "stage": stage, "features": Path(path).stem, "model": "random-forest",
-                            "trainingData": pool.meta["trainingData"], **forest_baseline(pool.select(fit), pool.select(val))}, args.log)
-    for path in pools:
-        for name in names:
-            if time.time() < deadline:
-                trial(path, replace(base, model=name), 0, "screen")
+                            "trainingData": pool.meta["trainingData"], **forest_baseline(pool.select(fitted), pool.select(val))}, args.log)
 
-    finalists = sorted((k for k in results if costs[k]), key=lambda k: -results[k][0])[: args.finalists]
-    if not finalists:
-        raise SystemExit("No model fits the size and speed limits")
-    for path, name, _ in finalists:
-        for strength in (1.0, 0.5):
-            for fold in range(min(args.folds, len(np.unique(pools[path].signer)))):
-                if time.time() < deadline and not (strength == 1.0 and fold == 0):
-                    trial(path, replace(base, model=name, augmentation=strength), fold, "compare")
+    leader = best([run("features", path, base) for path in pools])
+    for path in [p for p in pools if p != leader.path]:
+        del pools[path], full[path]  # several GB, and the 250-sign data comes next
+    if stage == "words":
+        leader = best([leader, *(run("motion", leader.path, replace(leader.config, motion=m)) for m in (0, 2))])
 
-    # Prefer settings tested on more folds: a single lucky fold is weak evidence.
-    folds_done = max(len(v) for v in results.values())
-    complete = [k for k in results if costs[k] and len(results[k]) == folds_done] or finalists
-    winner = max(complete, key=lambda k: statistics.mean(results[k]))
-    path, name, strength = winner
-    config = replace(base, model=name, augmentation=strength)
-    # The final fit always completes, even past the time limit.
-    deadline = None
-    model, metrics, val = trial(path, config, 0, "final")
+    names = [n for n in (LETTER_MODELS if stage == "letters" else WORD_MODELS) if stage == "letters" or TIERS[n] < 3]
+    compared = [r for r in (run("model", leader.path, replace(leader.config, model=n)) for n in names) if r]
+    leader = best([leader, *compared])
+
+    recipes = [replace(leader.config, augmentation=0.5), replace(leader.config, augmentation=1.5, cutmix=0.5 if stage == "words" else 0.0)]
+    leader = best([leader, *(run("recipe", leader.path, r) for r in recipes)])
+
+    if args.signs_dir and time.time() < deadline:
+        path = leader.path
+        meta, file = pools[path].meta, path.with_name(f"all-{path.name}")
+        data_prep.main(["words", "--kaggle-dir", args.signs_dir, "--all-signs", "--subset", meta["subset"], "--out", str(file),
+                        "--use-z" if meta["useZ"] else "--no-use-z", *(["--cache", str(args.cache)] if args.cache else []),
+                        *(["--smoke-test"] if meta["trainingData"] == SYNTHETIC else [])])
+        everyone = load_dataset(file)
+        file.unlink()
+        if set(everyone.signer) != set(full[path].signer) or not set(full[path].labels) <= set(everyone.labels):
+            raise SystemExit("The 250-sign data does not hold the same signers and signs")
+        wide[path] = everyone.select(split_signers(everyone)[0])
+        del everyone
+        strongest = sorted(compared, key=lambda r: -r.top1)[0].config.model
+        for name in dict.fromkeys([leader.config.model, strongest, "conformer-5"]):
+            run("pretrained", path, replace(leader.config, model=name, pretrain_epochs=args.pretrain_epochs,
+                                            epochs=max(1, args.epochs // 2)))
+
+    winner = best(r for r in results.values() if r and r.path == leader.path)
+    path, config = winner.path, winner.config
+    epochs = round(float(np.mean([f["bestEpoch"] for f in winner.folds]))) + 1
+    print(f"Winner: {path.stem} {config}. Training it on all {len(np.unique(pools[path].signer))} training signers for {epochs} epochs", flush=True)
+    model, _, _ = fit(pools[path], None, config, wide.get(path), stop_epoch=epochs)
+
     folder = args.out or RUNS_DIR / stage
-    save_run(folder, model, config, full[path], path, np.unique(pools[path].signer[val]))
-    summary = {"model": name, "features": Path(path).stem, "augmentation": strength, "folds": folds_done,
-               "meanMacroF1": statistics.mean(results[winner]), "trials": sum(map(len, results.values()))}
+    save_run(folder, model, config, full[path], path, (np.concatenate(winner.logits), np.concatenate(winner.truth)))
+    ranking = [{"features": r.path.stem, "model": r.config.model, "tier": TIERS[r.config.model], "motion": r.config.motion,
+                "augmentation": r.config.augmentation, "pretrained": r.config.pretrain_epochs > 0, "parameters": r.parameters,
+                "top1": round(r.top1, 4), "top1Worst": round(min(r.per_signer.values()), 4),
+                "macroF1": round(float(np.mean([f["macroF1"] for f in r.folds])), 4),
+                "lossGap": round(float(np.mean([f["lossGap"] for f in r.folds])), 3)}
+               for r in sorted(results.values(), key=lambda r: -r.top1)]
+    summary = {"model": config.model, "features": path.stem, "config": asdict(config), "finalEpochs": epochs,
+               "unseenSigners": len(winner.per_signer), "meanTop1": winner.top1, "trials": sum(len(r.folds) for r in results.values()),
+               "ranking": ranking}
     (folder / "search.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
 

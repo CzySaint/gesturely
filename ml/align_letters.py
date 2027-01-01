@@ -20,7 +20,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from common import NO_SIGN
+from common import NO_SIGN, test_signers
 from data_prep import estimate_aspect, pack
 from normalize import CHANNELS, LANDMARKS, mirror_hand, normalize_hand
 
@@ -153,11 +153,14 @@ def main(argv=None) -> None:
     parser.add_argument("--min-confidence", type=float, default=0.6)
     args = parser.parse_args(argv)
 
+    import pandas as pd
+
     clips = read_phrases(args.kaggle_dir, args.limit, args.max_frames)
     alphabet = sorted({c for clip in clips for c in clip["phrase"]})
     code = {c: i + 1 for i, c in enumerate(alphabet)}
-    signers = sorted({c["signer"] for c in clips})
-    held_out = set(signers[:: max(2, len(signers) // max(1, len(signers) // 10))][: max(1, len(signers) // 10)])
+    # The final test signers must not shape the letter labels of the training data either.
+    people = pd.read_csv(args.kaggle_dir / "train.csv", usecols=["participant_id"])["participant_id"].unique()
+    held_out = set(test_signers(f"kaggle-{p}" for p in people))
     train = [c for c in clips if c["signer"] not in held_out]
     check = [c for c in clips if c["signer"] in held_out]
 

@@ -2,7 +2,7 @@
 
     python3 ml/evaluate.py words
 
-The temperature and commit threshold are fitted on validation signers. The test signers are
+The temperature and commit threshold are fitted on signers the predicting model had not seen. The test signers are
 used only for the reported numbers. Writes evaluation.json, confusion-matrix.json and
 top-confused-pairs.json to ml/runs/<stage>.
 """
@@ -84,11 +84,10 @@ def main(argv=None) -> None:
         raise ValueError("The data file changed after training. Train again.")
     pool_index, test_index = split_signers(data)
     pool, test = data.select(pool_index), data.select(test_index)
-    val = pool.select(np.isin(pool.signer, run["valSigners"]))
-
-    val_logits = predict(model, val)[0]
-    temperature = fit_temperature(val_logits, val.y)
-    threshold, reached = fit_threshold(softmax(val_logits / temperature), val.y)
+    with np.load(folder / "unseen.npz") as f:
+        unseen_logits, unseen_y = f["logits"], f["y"]
+    temperature = fit_temperature(unseen_logits, unseen_y)
+    threshold, reached = fit_threshold(softmax(unseen_logits / temperature), unseen_y)
 
     logits = predict(model, test)[0]
     probabilities = softmax(logits / temperature)
@@ -105,7 +104,7 @@ def main(argv=None) -> None:
     np.add.at(matrix, (test.y, pred), 1)
     result = {
         **metrics, **data.meta,
-        "testSigners": sorted(per_signer), "signers": len(per_signer),
+        "testSigners": sorted(per_signer), "signers": len(per_signer), "trainingSigners": len(np.unique(pool.signer)),
         "top1ToTop3Gap": metrics["top3"] - metrics["top1"],
         "perSignerMacroF1": per_signer,
         "signerSpread": max(per_signer.values()) - min(per_signer.values()),
