@@ -66,7 +66,7 @@ Skin tone is an optional answer the signer gives. Never guess it, or any other p
 ## 6. Letters to watch
 
 - ASL fists look alike: M, N, S, T and A. `evaluation.json` lists these separately.
-- **KSL T, X and S.** Record at least 20 of each per signer. Report T read as X, X read as T, and every error on S. eKitabu's Kenyan fingerspelling data (`e-kitabu/kenyan-sign-language-fingerspelling`, CC BY-NC-SA 4.0, research only) is the stated source for this pattern. Its page could not be opened through the public Hugging Face API, so confirm the claim there before citing it.
+- **KSL T, X and S.** Record at least 20 of each per signer. Report T read as X, X read as T, and every error on S. The model page of `e-kitabu/kenyan-sign-language-fingerspelling` (CC BY-NC-SA 4.0, research only) says: "most errors are on the letter T (often read as X) and on S". It also calls its KSL result exploratory, so treat this as a warning, not a measured rate.
 - J and Z are drawn in the air. The letter model sees single frames and leaves them out.
 - The Kaggle letter data labels whole phrases, and `ml/align_letters.py` works out where each letter is. Scores on it partly measure agreement with that program. Confirm them on letters recorded in `/record` by people who were not in training.
 - Kaggle landmarks come without the video's shape. `ml/data_prep.py` estimates it from hand proportions and prints it for each signer. Look for outliers.

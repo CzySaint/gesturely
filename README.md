@@ -59,7 +59,29 @@ uvx kaggle kernels output YOUR_KAGGLE_USERNAME/gesturely-train -p ml/runs/kaggle
 
 This fills `public/models/` and `config/metrics.json`. Git ignores the models, so upload them with `scripts/upload_assets_r2.md` before deploying. A letter model is under 2 MB and may instead be added on purpose with `git add -f`.
 
-To check the pipeline without data: `pip install -r ml/requirements.txt`, then `python3 ml/smoke_test.py`. Read `docs/VALIDATION_PROTOCOL.md` before quoting any result.
+`ml/search.py` answers one question at a time: which landmarks (83, 118 or 130 points, with or without depth), whether velocity and acceleration help, which model, how much augmentation, and for signs whether learning all 250 Kaggle signs first helps. Every option is scored on signers it was not trained on. A larger model wins only if its gain over the smaller one is above one point of top-1 accuracy and above the noise between signers. Letter models must stay under 2 MB and sign models under 15 MB as INT8. All trials are logged to `ml/experiments.jsonl`.
+
+To check the pipeline without data, use an environment inside the repository (Git ignores it):
+
+```bash
+uv venv --python 3.11 ml/.venv
+uv pip install --python ml/.venv/bin/python -r ml/requirements.txt
+ml/.venv/bin/python ml/smoke_test.py
+```
+
+ Read `docs/VALIDATION_PROTOCOL.md` before quoting any result.
+
+## Gemini speed
+
+Checked on 1 January 2027 on the free tier with three demo sign lists, 12 requests in total and no retries:
+
+| Model | Thinking | Answered | Time of the answers |
+| --- | --- | --- | --- |
+| `gemini-3.8-flash` (default) | low | 0 of 4, all 503 "high demand" | none |
+| `gemini-helium` | low | 4 of 4 | 2.3, 2.7, 15.1 and 15.6 s |
+| `gemini-helium` | minimal | 1 of 4, the rest over 25 s | 18.0 s |
+
+This is too small a sample to change the default. `gemini-helium` was in the key's model list, but Google's documentation did not mention it, so its price and lifetime are unknown. Set `GEMINI_MODEL` to try another model. The app gives up after 12 seconds and uses its own sentence, so a slow answer never blocks anyone.
 
 ## Add reference signs
 
@@ -85,10 +107,16 @@ Measure a phone or laptop with the benchmark on `/workspace`, then save the copi
 
 | Source | License | Use |
 | --- | --- | --- |
-| Kaggle asl-signs, asl-fingerspelling | CC BY 4.0 | Training. Credit Google and the Deaf Professional Arts Network |
-| e-kitabu Kenyan fingerspelling | CC BY-NC-SA 4.0 | Research only, never in a product |
-| KSL Word Based Pose Dataset, Maina et al. ([Zenodo](https://doi.org/10.5281/zenodo.14974973)) | CC BY 4.0 | Not used: 33 body points and no hands |
-| Task Mate Kenyan Sign Language challenge | Not confirmed | Not used |
+| Kaggle [asl-signs](https://www.kaggle.com/competitions/asl-signs) (PopSign ASL) | CC BY 4.0 | Training signs. Credit Georgia Tech and the Deaf Professional Arts Network |
+| Kaggle [asl-fingerspelling](https://www.kaggle.com/competitions/asl-fingerspelling) | CC BY 4.0 (in its rules) | Training letters. Credit Google and the Deaf Professional Arts Network |
+| Google [FSboard](https://www.kaggle.com/datasets/googleai/fsboard) (arXiv:2407.15806) | CC BY 4.0 | Possible later upgrade for letters: 147 signers, about 1.45 TB |
+| KSL Word Based Pose Dataset, Maina et al. ([Zenodo](https://doi.org/10.5281/zenodo.14974973)) | CC BY 4.0, restricted files | Not used. The paper lists 33 points per frame, and hand landmarks are unconfirmed. To look inside, sign in to Zenodo and request access |
+| [Open Sign Bibles](https://huggingface.co/datasets/bible-nlp/sign-bibles) | CC BY-SA 4.0 | Not used. Continuous religious signing in ASL (`ase`) and KSL (`xki`, 243 GB). A research idea for pretraining; stream it, never download all 2.39 TB |
+| [Task Mate KSL images](https://zindi.world/competitions/kenyan-sign-language-classification-challenge) (Zindi) | CC BY-SA 4.0 | Not used: still pictures of ten signs. The MIT note in `Briankim254/Kenyan-signLangiage-Classification` is about that code, not the images |
+| [e-kitabu KSL fingerspelling](https://huggingface.co/e-kitabu/kenyan-sign-language-fingerspelling) (a model) | CC BY-NC-SA 4.0, gated | Research only, never in a product |
+| joanwachuka/ksl-hand-landmarks (Kaggle) | Apache 2.0 tag | Not used: four words, unknown signers, and `dataset3/` repeats all 124 test files |
 | MediaPipe, ONNX Runtime Web, Kokoro | Apache-2.0, MIT, Apache-2.0 | Run in the browser |
+
+ShareAlike (BY-SA) may mean that a model trained on the data has to be shared under the same license. That is legally unsettled, so get advice before training on those sets.
 
 WLASL and ASL Citizen are not used, because their terms do not allow commercial claims. Vercel's Hobby plan is for non-commercial use.

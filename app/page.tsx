@@ -48,10 +48,11 @@ const STAGES = [
 }[];
 
 const DATA = [
-  { name: "PopSign / Google Isolated Sign Language Recognition (asl-signs)", license: "CC BY 4.0", use: "Planned for ASL signs", trained: metrics.words },
-  { name: "Google ASL Fingerspelling Recognition", license: "CC BY 4.0", use: "Planned for ASL letters", trained: metrics.letters },
-  { name: "KSL Word Based Pose Dataset, Maina et al. (Zenodo 10.5281/zenodo.14974973)", license: "CC BY 4.0", use: "Not used: it has body points but no hands", trained: null },
-  { name: "Task Mate Kenyan Sign Language challenge", license: "License not confirmed", use: "Not used", trained: null },
+  { name: "PopSign ASL signs, Georgia Tech and Deaf Professional Arts Network (Kaggle asl-signs)", license: "CC BY 4.0", use: "Planned for ASL signs", trained: metrics.words },
+  { name: "Google ASL Fingerspelling (Kaggle asl-fingerspelling)", license: "CC BY 4.0", use: "Planned for ASL letters", trained: metrics.letters },
+  { name: "KSL Word Based Pose Dataset, Maina et al. (Zenodo 10.5281/zenodo.14974973)", license: "CC BY 4.0, files on request", use: "Not used: hand landmarks unconfirmed", trained: null },
+  { name: "Task Mate Kenyan Sign Language images (Zindi)", license: "CC BY-SA 4.0", use: "Not used: still pictures of ten signs", trained: null },
+  { name: "Open Sign Bibles, ASL and Kenyan Sign Language (bible-nlp/sign-bibles)", license: "CC BY-SA 4.0", use: "Not used: research idea only", trained: null },
 ];
 
 export default function HomePage() {
