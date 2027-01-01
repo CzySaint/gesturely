@@ -27,6 +27,12 @@ async function init(request: Extract<WorkerRequest, { type: "init" }>): Promise<
     reply({ type: "progress", loadedBytes, totalBytes })
   );
   const vision = await FilesetResolver.forVisionTasks(request.wasmBase);
+  // Downloaded here rather than by MediaPipe, which would be silent for the whole download.
+  const wasm = await fetchAsset([vision.wasmBinaryPath.toString()], (loadedBytes, totalBytes) =>
+    reply({ type: "progress", loadedBytes, totalBytes })
+  );
+  vision.wasmBinaryPath = URL.createObjectURL(new Blob([wasm], { type: "application/wasm" }));
+  reply({ type: "starting" });
   const baseOptions = { modelAssetBuffer: model, delegate: request.delegate };
 
   if (request.stage === "letters") {

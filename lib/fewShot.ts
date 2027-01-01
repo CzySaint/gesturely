@@ -14,6 +14,12 @@ export const MIN_EXAMPLES = 3;
 export const PACK_FORMAT = "gesturely-sign-pack-1";
 /** Geometric descriptor version. Vectors from different descriptors are never compared. */
 export const GEOMETRIC_DESCRIPTOR = `geometric-1/${config.normalizerVersion}`;
+/** v4 of the normalizer changed only broken points, which these vectors cannot contain. */
+const SAME_GEOMETRY = "geometric-1/wrist-palm-aspect-v3";
+
+/** Whether vectors made with `descriptor` can be compared with new ones made with `wanted`. */
+export const comparable = (descriptor: string, wanted: string): boolean =>
+  descriptor === wanted || (descriptor === SAME_GEOMETRY && wanted === GEOMETRIC_DESCRIPTOR);
 
 export const taughtSignSchema = z.object({
   id: z.string().min(1).max(100),
@@ -141,10 +147,10 @@ export function matchSign(
   const scores = signs
     .filter(
       (sign) =>
-        sign.descriptor === descriptor &&
+        comparable(sign.descriptor, descriptor) &&
         sign.language === language &&
         sign.examples.length >= MIN_EXAMPLES &&
-        sign.examples[0].length === query.length
+        sign.examples.every((example) => example.length === query.length)
     )
     .map((sign) => ({
       id: sign.id,

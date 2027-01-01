@@ -4,11 +4,11 @@ import type { Delegate, StageName, WorkerRequest, WorkerResponse } from "./track
 
 /** Errors in a row before the worker is replaced */
 const MAX_DETECT_ERRORS = 3;
-/** Restarts allowed on the CPU before giving up */
-const MAX_CPU_RESTARTS = 2;
+/** Restarts allowed, besides the change from GPU to CPU, before giving up */
+const MAX_RESTARTS = 2;
 /** A frame that takes longer than this means the worker is stuck */
 const FRAME_TIMEOUT_MS = 10_000;
-/** Starting may be slow on old phones, but not this long without any download progress */
+/** Downloading and starting may be slow on old phones, but not this long without any progress */
 const START_TIMEOUT_MS = 30_000;
 
 export interface LandmarkerCallbacks {
@@ -22,8 +22,8 @@ export interface LandmarkerCallbacks {
 }
 
 /**
- * Owns the MediaPipe worker. Starts on the GPU and falls back to the CPU on any failure,
- * at startup or later, by replacing the whole worker.
+ * Owns the MediaPipe worker. Starts on the GPU and falls back to the CPU on any failure, at
+ * startup or later, by replacing the whole worker. A failed download only starts again.
  */
 export class LandmarkerClient {
   private worker: Worker | null = null;
@@ -31,7 +31,8 @@ export class LandmarkerClient {
   private ready = false;
   private busy = false;
   private detectErrors = 0;
-  private cpuRestarts = 0;
+  private restarts = 0;
+  private downloading = true;
   private lastTimestampMs = 0;
   private watchdog: ReturnType<typeof setTimeout> | undefined;
 
@@ -54,6 +55,8 @@ export class LandmarkerClient {
     const worker = this.worker;
     if (!worker || !this.idle) return;
     this.busy = true;
+    // Also covers copying the picture, which could hang as well.
+    this.watchdog = setTimeout(() => this.replace("Tracking stopped responding"), FRAME_TIMEOUT_MS);
     try {
       const width = "videoWidth" in source ? source.videoWidth : source.width;
       const bitmap = await (maxWidth && width > maxWidth
@@ -62,14 +65,10 @@ export class LandmarkerClient {
       if (worker !== this.worker) return bitmap.close();
       // MediaPipe rejects timestamps that do not increase.
       this.lastTimestampMs = Math.max(this.lastTimestampMs + 1, Math.round(performance.now()));
-      this.watchdog = setTimeout(
-        () => this.replace("Tracking stopped responding"),
-        FRAME_TIMEOUT_MS
-      );
       this.post({ type: "frame", bitmap, timestampMs: this.lastTimestampMs }, [bitmap]);
     } catch {
       // The video had no frame to copy. Try again on the next one.
-      if (worker === this.worker) this.busy = false;
+      if (worker === this.worker) this.finishFrame();
     }
   }
 
@@ -86,6 +85,7 @@ export class LandmarkerClient {
     this.ready = false;
     this.busy = false;
     this.detectErrors = 0;
+    this.downloading = true;
     worker.onmessage = ({ data }: MessageEvent<WorkerResponse>) => {
       if (worker === this.worker) this.handle(data);
     };
@@ -111,8 +111,12 @@ export class LandmarkerClient {
     if (message.type === "progress") {
       this.expectStart();
       this.callbacks.onProgress(message.loadedBytes, message.totalBytes);
+    } else if (message.type === "starting") {
+      this.expectStart();
+      this.downloading = false;
     } else if (message.type === "ready") {
       clearTimeout(this.watchdog);
+      this.downloading = false;
       this.ready = true;
       this.callbacks.onReady(this.delegate);
     } else if (message.type === "result") {
@@ -135,11 +139,11 @@ export class LandmarkerClient {
 
   private replace(reason: string): void {
     this.dispose();
-    if (this.delegate === "GPU") {
+    if (this.delegate === "GPU" && !this.downloading) {
       this.delegate = "CPU";
     } else {
-      this.cpuRestarts += 1;
-      if (this.cpuRestarts > MAX_CPU_RESTARTS) return this.callbacks.onFailed(reason);
+      this.restarts += 1;
+      if (this.restarts > MAX_RESTARTS) return this.callbacks.onFailed(reason);
     }
     this.callbacks.onRestart(reason);
     this.start();

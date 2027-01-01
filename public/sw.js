@@ -1,6 +1,6 @@
 // Offline support. Trackers, WASM and trained models are cached the first time they load.
 // Keep ASSETS in step with ASSET_CACHE in lib/assets.ts.
-const ASSETS = "gesturely-assets-v1";
+const ASSETS = "gesturely-assets-mediapipe-1.4.0-onnx-1.31.1";
 // The page registers /sw.js?v=<build>, so each release gets its own page cache.
 const PAGES = `gesturely-pages-${new URL(location.href).searchParams.get("v") ?? "dev"}`;
 
@@ -40,8 +40,10 @@ self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
   if (request.method !== "GET" || !cacheable(url)) return;
-  // Build files have a content hash in their name, so a cached copy never goes stale.
-  event.respondWith(url.pathname.startsWith("/_next/static/") ? cacheFirst(request) : networkFirst(request));
+  // Build files have a content hash in their name, and ASSETS names the versions of the runtimes in
+  // /vendor/, so these copies never go stale. A stalled network must not hold up a saved tracker.
+  const fixed = /^\/(_next\/static|vendor)\//.test(url.pathname);
+  event.respondWith(fixed ? cacheFirst(request) : networkFirst(request));
 });
 
 async function cacheFirst(request) {

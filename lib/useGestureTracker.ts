@@ -209,6 +209,8 @@ export function useGestureTracker({
       if (!document.hidden && video.paused) void video.play().catch(() => {});
     };
     document.addEventListener("visibilitychange", resume);
+    // Some browsers also pause it while the page is visible, such as during a phone call.
+    video.addEventListener("pause", resume);
 
     const timer = window.setInterval(() => {
       const now = performance.now();
@@ -227,6 +229,7 @@ export function useGestureTracker({
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", resume);
+      video.removeEventListener("pause", resume);
       stopFrames();
       client.dispose();
     };

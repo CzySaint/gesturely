@@ -12,6 +12,8 @@ export type WorkerRequest =
 /** Messages from workers/landmarker.worker.ts */
 export type WorkerResponse =
   | { type: "progress"; loadedBytes: number; totalBytes: number }
+  /** Everything is downloaded; a failure from here on is the GPU's or CPU's, not the network's */
+  | { type: "starting" }
   | { type: "ready" }
   | { type: "result"; frame: TrackedFrame; detectMs: number }
   | { type: "error"; phase: "init" | "detect"; message: string };

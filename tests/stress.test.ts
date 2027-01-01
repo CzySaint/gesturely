@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ASSET_CACHE } from "@/lib/assets";
 import { CommitStateMachine, DEFAULT_COMMIT_TIMING } from "@/lib/commitStateMachine";
 import { deleteSign, listSigns, saveSigns } from "@/lib/db";
 import { demoPacket } from "@/lib/demoSigns";
@@ -306,5 +307,26 @@ describe("logs and reports", () => {
     expect(benchmarkSchema.safeParse({ ...result, accuracy: 0.98 }).success).toBe(false);
     expect(report({ letters: null, words: null, deviceBenchmarks: [result] })).toContain("| Chrome 140, Mac OS X | letters | blank frames |");
     expect(report(JSON.parse(readFileSync("config/metrics.json", "utf8")))).toContain("Not trained yet");
+  });
+});
+
+describe("saved files and signs from older versions", () => {
+  it("names the offline cache after the installed runtimes, in the app and the service worker", () => {
+    const version = (name: string) => JSON.parse(readFileSync(`node_modules/${name}/package.json`, "utf8")).version;
+    expect(ASSET_CACHE).toBe(`gesturely-assets-mediapipe-${version("@mediapipe/tasks-vision")}-onnx-${version("onnxruntime-web")}`);
+    expect(readFileSync("public/sw.js", "utf8")).toContain(`const ASSETS = "${ASSET_CACHE}";`);
+  });
+
+  it("still matches signs taught before normalizer v4, and skips damaged ones", () => {
+    const vector = [1, 0, 0, 0, 0, 0, 0, 0];
+    const sign = (gloss: string, descriptor: string, examples: number[][]): TaughtSign => ({
+      id: gloss, gloss, language: "asl", dialect: null, descriptor, examples, createdAt: "",
+    });
+    const old = sign("OLD", "geometric-1/wrist-palm-aspect-v3", [vector, vector, vector]);
+    const older = sign("OLDER", "geometric-1/wrist-palm-aspect-v2", [vector, vector, vector]);
+    const uneven = sign("UNEVEN", GEOMETRIC_DESCRIPTOR, [vector, [...vector, 1], [...vector, 1]]);
+    const match = matchSign(vector, GEOMETRIC_DESCRIPTOR, [uneven, older, old], "asl");
+    expect(match.scores.map(({ gloss }) => gloss)).toEqual(["OLD"]);
+    expect(match.gloss).toBe("OLD");
   });
 });

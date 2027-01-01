@@ -8,8 +8,10 @@ import { ErrorNote, StatusBadge } from "@/components/Status";
 import { CARD, DANGER, download, FIELD, PRIMARY, SECONDARY } from "@/components/ui";
 import { deleteSign, saveSign, saveSigns } from "@/lib/db";
 import {
+  comparable,
   DEFAULT_MATCH,
   exportPack,
+  GEOMETRIC_DESCRIPTOR,
   importPack,
   loadMatchSettings,
   MIN_EXAMPLES,
@@ -47,7 +49,13 @@ export function TeachSign() {
   // While teaching, frames go to the recorder; otherwise they are recognized.
   handler.current = teaching ? recorder.onPacket : recognizer.push;
 
-  const { describe, refreshSigns, signs, reset } = recognizer;
+  const { describe, model, refreshSigns, signs, reset } = recognizer;
+  // Signs are compared with the trained model if there is one, and by geometry as well.
+  const descriptors = [GEOMETRIC_DESCRIPTOR, ...(model.status === "ready" ? [`embedding/${model.card.modelVersion}`] : [])];
+  const outdated = (descriptor: string) =>
+    model.status !== "loading" && !descriptors.some((wanted) => comparable(descriptor, wanted));
+  const recorded = useRef(examples);
+  recorded.current = examples;
   const { cancel } = recorder;
   useEffect(() => {
     if (state.phase !== "review") return;
@@ -55,7 +63,14 @@ export function TeachSign() {
     cancel();
     reset();
     describe(packets)
-      .then((example) => setExamples((previous) => [...previous, example].slice(0, MAX_EXAMPLES)))
+      .then((example) => {
+        // The model can finish loading between two recordings, and then the two cannot be compared.
+        const same = recorded.current.filter(({ descriptor }) => descriptor === example.descriptor);
+        if (same.length < recorded.current.length) {
+          setNote("The trained model has just loaded, so earlier examples no longer fit. Please record them again.");
+        }
+        setExamples([...same, example].slice(0, MAX_EXAMPLES));
+      })
       .catch((error) => setNote(error instanceof Error ? error.message : "That recording could not be used."));
   }, [cancel, describe, reset, state]);
 
@@ -197,7 +212,9 @@ export function TeachSign() {
           <ul className="mt-2 space-y-1.5 text-sm text-zinc-200">
             {signs.map((sign) => (
               <li key={sign.id} className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5">
-                <span className="break-all">{sign.gloss} <span className="text-xs text-zinc-500">{sign.language.toUpperCase()}{sign.dialect ? ` · ${sign.dialect}` : ""} · {sign.examples.length} examples</span></span>
+                <span className="break-all">{sign.gloss} <span className="text-xs text-zinc-500">{sign.language.toUpperCase()}{sign.dialect ? ` · ${sign.dialect}` : ""} · {sign.examples.length} examples</span>
+                  {outdated(sign.descriptor) && <span className="block text-xs text-amber-300">Made with another version, so it is not recognized. Record it again.</span>}
+                </span>
                 <button type="button" aria-label={`Delete ${sign.gloss}`} className="text-zinc-500 hover:text-rose-300" onClick={() => void deleteSign(sign.id).then(refreshSigns)}>
                   <Trash2 className="h-4 w-4" />
                 </button>

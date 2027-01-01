@@ -52,6 +52,7 @@ describe("LandmarkerClient", () => {
   it("moves to the CPU in a new worker when the GPU fails at startup", () => {
     create();
     expect(delegate()).toBe("GPU");
+    last().reply({ type: "starting" });
     last().reply({ type: "error", phase: "init", message: "no webgl" });
     expect([workers[0].terminated, workers.length, delegate()]).toEqual([true, 2, "CPU"]);
     last().reply({ type: "ready" });
@@ -92,6 +93,7 @@ describe("LandmarkerClient", () => {
       vi.advanceTimersByTime(20_000);
       last().reply({ type: "progress", loadedBytes: i, totalBytes: 5 });
     }
+    last().reply({ type: "starting" });
     expect(workers).toHaveLength(1);
     vi.advanceTimersByTime(31_000);
     expect([workers.length, delegate()]).toEqual([2, "CPU"]);
@@ -100,9 +102,29 @@ describe("LandmarkerClient", () => {
     expect(workers).toHaveLength(2);
   });
 
-  it("gives up after repeated CPU failures instead of looping", () => {
+  it("does not blame the GPU for a download that stalls", () => {
     create();
-    for (let i = 0; i < 10; i += 1) last().reply({ type: "error", phase: "init", message: "broken" });
+    vi.advanceTimersByTime(31_000);
+    expect([workers.length, delegate()]).toEqual([2, "GPU"]);
+    last().reply({ type: "ready" });
+    expect(log).toEqual(["restart", "ready GPU"]);
+  });
+
+  it("replaces the worker when copying the picture never finishes", () => {
+    vi.stubGlobal("createImageBitmap", () => new Promise(() => {}));
+    const client = create();
+    last().reply({ type: "ready" });
+    void send(client);
+    vi.advanceTimersByTime(11_000);
+    expect([workers.length, delegate()]).toEqual([2, "CPU"]);
+  });
+
+  it("gives up after repeated failures instead of looping", () => {
+    create();
+    for (let i = 0; i < 10; i += 1) {
+      last().reply({ type: "starting" });
+      last().reply({ type: "error", phase: "init", message: "broken" });
+    }
     expect(log.filter((entry) => entry === "failed")).toHaveLength(1);
     expect(workers).toHaveLength(4);
     expect(last().terminated).toBe(true);

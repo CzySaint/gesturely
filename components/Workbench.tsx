@@ -203,7 +203,7 @@ export function Workbench({ experiments }: { experiments: Experiment[] }) {
               ["Processed frames", String(telemetry.processedFrames)],
               ["Memory resets", String(telemetry.restarts)],
               ["Last reset reason", telemetry.lastRestartReason ?? NONE],
-              ["Tracker download", telemetry.totalBytes ? megabytes(telemetry.loadedBytes) : "From cache or not started"],
+              ["Tracker download", telemetry.loadedBytes ? megabytes(telemetry.loadedBytes) : "From cache or not started"],
             ]}
           />
           <Facts

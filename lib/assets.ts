@@ -1,7 +1,10 @@
 import type { StageName } from "./tracking";
 
-/** Bump the version to drop old models from users' browsers. public/sw.js uses it too. */
-export const ASSET_CACHE = "gesturely-assets-v1";
+/**
+ * Files in this cache are never checked for a newer version, so the name carries the versions of
+ * the two runtimes in public/vendor. Keep public/sw.js the same. A test compares both with package.json.
+ */
+export const ASSET_CACHE = "gesturely-assets-mediapipe-1.4.0-onnx-1.31.1";
 
 /** Reference sign clips and their manifest: this site, plus the mirror if configured. */
 export function lexiconUrls(file: string): string[] {
@@ -75,7 +78,8 @@ export async function fetchAsset(
 }
 
 async function readWithProgress(response: Response, onProgress?: ProgressCallback) {
-  const total = Number(response.headers.get("content-length") ?? 0);
+  // For a compressed file the header gives the smaller, compressed size.
+  const total = response.headers.get("content-encoding") ? 0 : Number(response.headers.get("content-length") ?? 0);
   const chunks: Uint8Array[] = [];
   let loaded = 0;
   const reader = response.body!.getReader();
