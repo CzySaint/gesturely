@@ -72,9 +72,10 @@ async function store(request) {
 
 function offlinePage() {
   const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Offline | Gesturely</title><body style="background:#09090b;color:#f4f4f5;font:16px system-ui;padding:2rem;max-width:32rem">
-<h1 style="font-size:1.25rem">You are offline</h1>
-<p>This page has not been opened on this device before, so it is not saved. Connect once, or go to a page you have used.</p>
-<p><a style="color:#22d3ee" href="/live">Live translator</a> · <a style="color:#22d3ee" href="/">Overview</a></p>`;
+<title>Offline | Gesturely</title><body style="margin:0;background:#dfe3e4;color:#14191b;font:1.125rem/1.55 system-ui;padding:3rem 1.5rem;max-width:34rem">
+<h1 style="font-size:2rem;line-height:1.15;margin:0">This page is not saved yet</h1>
+<p>You are offline, and this page has not been opened on this device before. Connect once to save it, or go to a page you have used.</p>
+<p><a style="color:inherit;font-weight:700" href="/live">Live</a> <a style="color:inherit;font-weight:700;margin-left:1.5rem" href="/">Overview</a></p>
+<p><button onclick="location.reload()" style="font:inherit;font-weight:600;padding:.6rem 1.1rem;border:1.5px solid #14191b;border-radius:6px;background:#fff;color:#14191b">Try again</button></p>`;
   return new Response(html, { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } });
 }

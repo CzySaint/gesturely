@@ -2,117 +2,99 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
-import {
-  Activity,
-  Camera,
-  Database,
-  Glasses,
-  Home,
-  LayoutPanelLeft,
-  Menu,
-  QrCode,
-  X,
-} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Menu, X } from "lucide-react";
+import { PAGE } from "./ui/Layout";
 
-const NAV_ITEMS = [
-  { href: "/", label: "Overview", icon: Home },
-  { href: "/live", label: "Live", icon: Camera },
-  { href: "/demo-hub", label: "Demo Hub", icon: QrCode },
-  { href: "/simulate-glasses", label: "Glasses POV", icon: Glasses },
-  { href: "/system-flow", label: "System Flow", icon: Activity },
-  { href: "/record", label: "Dataset", icon: Database },
-  { href: "/workspace", label: "Workspace", icon: LayoutPanelLeft },
+const ITEMS = [
+  { href: "/", label: "Overview" },
+  { href: "/live", label: "Live" },
+  { href: "/record", label: "Record" },
+  { href: "/demo-hub", label: "Demo" },
+  { href: "/simulate-glasses", label: "Glasses" },
+  { href: "/system-flow", label: "Pipeline" },
+  { href: "/workspace", label: "Workspace" },
 ];
+
+/** Frame lines above a caption: what the app does, in one mark. */
+export function Mark({ className = "h-7 w-7" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 64 64" aria-hidden className={className}>
+      <rect width="64" height="64" rx="10" fill="#000" />
+      <path d="M14 24V14h10M40 14h10v10" fill="none" stroke="#fff" strokeWidth="4" />
+      <rect x="14" y="38" width="36" height="12" rx="2" fill="#ffd60a" />
+    </svg>
+  );
+}
 
 export function TopNav() {
   const pathname = usePathname();
-  const [mobileOpen, setMobileOpen] = useState(false);
-  const isLiveRoute = pathname === "/live";
+  const [open, setOpen] = useState(false);
+  const toggle = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => setOpen(false), [pathname]);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      toggle.current?.focus();
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [open]);
 
   return (
-    <header
-      className={`sticky top-0 z-40 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur-md ${
-        isLiveRoute ? "hidden md:block" : "block"
-      }`}
-    >
-      <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4 sm:px-6">
-        <Link
-          href="/"
-          className="flex items-center gap-2.5 text-zinc-50 transition-colors hover:text-cyan-400"
-        >
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-400/40 bg-cyan-400/10 text-cyan-400">
-            <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2" />
-              <path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v6" />
-              <path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8" />
-              <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
-            </svg>
-          </span>
-          <div className="flex items-baseline gap-2">
-            <span className="text-base font-semibold tracking-tight">Gesturely</span>
-            <span className="hidden font-mono text-[11px] text-zinc-400 sm:inline">ASL · KSL planned</span>
-          </div>
+    <header className="sticky top-0 z-40 border-b-[1.5px] border-ink bg-canvas pt-[env(safe-area-inset-top)]">
+      <div className={`${PAGE} flex h-[calc(var(--header)-1.5px)] items-center justify-between gap-6`}>
+        <Link href="/" className="flex items-center gap-2.5 text-lg font-bold tracking-tight">
+          <Mark /> Gesturely
         </Link>
-
-        <nav className="hidden items-center gap-1 lg:flex" aria-label="Primary navigation">
-          {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
-            const active = pathname === href;
-            return (
-              <Link
-                key={href}
-                href={href}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-                  active
-                    ? "bg-cyan-400/15 text-cyan-300 ring-1 ring-cyan-400/35"
-                    : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{label}</span>
-              </Link>
-            );
-          })}
-        </nav>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setMobileOpen((prev) => !prev)}
-            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-zinc-50 lg:hidden"
-            aria-label={mobileOpen ? "Close navigation menu" : "Open navigation menu"}
-            aria-expanded={mobileOpen}
-          >
-            {mobileOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-          </button>
-        </div>
-      </div>
-
-      {mobileOpen && (
-        <nav
-          className="border-t border-zinc-800 bg-zinc-950/95 px-4 py-3 lg:hidden"
-          aria-label="Mobile navigation"
-        >
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+        <nav aria-label="Pages" className="hidden h-full lg:block">
+          <ul className="flex h-full">
+            {ITEMS.map(({ href, label }) => {
               const active = pathname === href;
               return (
-                <Link
-                  key={href}
-                  href={href}
-                  onClick={() => setMobileOpen(false)}
-                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
-                    active
-                      ? "border-cyan-400/40 bg-cyan-400/15 text-cyan-300"
-                      : "border-zinc-800/90 bg-zinc-900/70 text-zinc-300 hover:border-zinc-700 hover:text-zinc-50"
-                  }`}
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span className="truncate">{label}</span>
-                </Link>
+                <li key={href}>
+                  <Link
+                    href={href}
+                    aria-current={active ? "page" : undefined}
+                    className={`flex h-full items-center border-b-[5px] px-3.5 pt-[5px] transition-colors ${
+                      active ? "border-ink font-bold" : "border-transparent text-soft hover:text-ink"
+                    }`}
+                  >
+                    {label}
+                  </Link>
+                </li>
               );
             })}
-          </div>
+          </ul>
+        </nav>
+        <button
+          ref={toggle}
+          type="button"
+          className="key min-h-10 lg:hidden"
+          aria-expanded={open}
+          aria-controls="page-menu"
+          onClick={() => setOpen((shown) => !shown)}
+        >
+          {open ? <X aria-hidden /> : <Menu aria-hidden />} Menu
+        </button>
+      </div>
+      {open && (
+        <nav id="page-menu" aria-label="Pages" className="absolute inset-x-0 top-full border-b-[1.5px] border-ink bg-canvas lg:hidden">
+          <ul className={`${PAGE} grid grid-cols-2 gap-x-6 py-2 sm:grid-cols-4`}>
+            {ITEMS.map(({ href, label }) => (
+              <li key={href}>
+                <Link
+                  href={href}
+                  aria-current={pathname === href ? "page" : undefined}
+                  className={`flex min-h-12 items-center border-b border-hair text-lg ${pathname === href ? "font-bold underline decoration-[3px] underline-offset-4" : ""}`}
+                >
+                  {label}
+                </Link>
+              </li>
+            ))}
+          </ul>
         </nav>
       )}
     </header>
