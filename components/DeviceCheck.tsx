@@ -1,23 +1,24 @@
 "use client";
 
 import { useState } from "react";
-import { Copy, Gauge } from "lucide-react";
 import { runDeviceBenchmark, type DeviceBenchmark } from "@/lib/benchmark";
+import { formatMs } from "@/lib/format";
 import type { StageName } from "@/lib/tracking";
-import { CARD, PRIMARY, SECONDARY } from "./ui";
+import { CopyButton } from "./ui/CopyButton";
+import { DataRows, Section, type Row } from "./ui/Layout";
+import { Notice } from "./ui/Notice";
+import { SkeletonGroup, SkeletonRows } from "./ui/Skeleton";
 
 /** Measures this device. Shows nothing until a test has really run. */
 export function DeviceCheck({ stage, title, disabled = false }: { stage: StageName; title: string; disabled?: boolean }) {
   const [step, setStep] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<DeviceBenchmark | null>(null);
-  const [copied, setCopied] = useState(false);
 
   const run = async () => {
     setError(null);
     setResult(null);
-    setCopied(false);
-    setStep("Starting...");
+    setStep("Starting…");
     try {
       setResult(await runDeviceBenchmark(stage, setStep));
     } catch (failure) {
@@ -26,67 +27,48 @@ export function DeviceCheck({ stage, title, disabled = false }: { stage: StageNa
       setStep(null);
     }
   };
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(result, null, 2));
-      setCopied(true);
-    } catch {
-      setError("Copying is blocked. Select the text below instead.");
-    }
-  };
 
-  const start = (from: DeviceBenchmark["starts"][number]) => `${(from.ms / 1000).toFixed(1)} s (${from.from})`;
-  const rows: [string, string][] = result
+  const start = (from: DeviceBenchmark["starts"][number]) => `${(from.ms / 1000).toFixed(1)} s, from ${from.from}`;
+  const rows: Row[] = result
     ? [
         ["First start", start(result.starts[0])],
         ["Second start", start(result.starts[1])],
         ["Highest tracking speed", `${result.tracker.maxFps.toFixed(0)} FPS`],
-        ["Time per frame", `${result.tracker.medianMs.toFixed(0)} ms, slowest 5%: ${result.tracker.p95Ms.toFixed(0)} ms`],
+        ["Time per frame", formatMs(result.tracker.medianMs)],
+        ["Slowest 5% of frames", formatMs(result.tracker.p95Ms)],
         ["Tracker runs on", result.tracker.delegate],
-        ["Recognition model", result.recognizer ? `${result.recognizer.medianMs.toFixed(1)} ms` : "Not trained yet"],
+        ["Recognition model", result.recognizer ? formatMs(result.recognizer.medianMs) : "Not trained yet"],
       ]
     : [];
 
   return (
-    <section className={CARD}>
-      <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
-        <Gauge className="h-4 w-4 text-cyan-400" /> {title}
-      </h2>
-      <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-        Times the tracker on 50 camera frames, right here. Show your hand for a realistic result.
-        Nothing is uploaded.
+    <Section title={title}>
+      <p className="text-sm text-soft">
+        Starts the tracker twice, then times 50 camera frames. Show your hand for a realistic result. Nothing is uploaded.
       </p>
-      <button type="button" className={`mt-3 ${PRIMARY}`} onClick={run} disabled={step !== null || disabled}>
-        Run 50-frame device benchmark
-      </button>
-      {disabled && <p className="mt-2 text-xs text-zinc-500">Stop the camera first.</p>}
-      {step && <p role="status" className="mt-2 text-xs text-cyan-300">{step}</p>}
-      {error && <p role="alert" className="mt-2 text-xs text-amber-200">{error}</p>}
+      <div className="my-3 flex flex-wrap items-center gap-3">
+        <button type="button" className="key" onClick={run} disabled={step !== null || disabled}>
+          {step ? "Measuring…" : result ? "Measure again" : "Measure this device"}
+        </button>
+        {disabled && <span className="text-sm text-soft">Stop the camera first.</span>}
+        {step && <span role="status" className="text-sm font-semibold">{step}</span>}
+      </div>
+      {error && <Notice kind="error" title="The test did not finish"><p>{error}</p></Notice>}
+      {step && <SkeletonGroup label="results"><SkeletonRows rows={7} /></SkeletonGroup>}
       {result && (
-        <div className="mt-3 space-y-3">
-          <dl className="grid gap-x-4 gap-y-2 text-xs sm:grid-cols-2">
-            {rows.map(([name, value]) => (
-              <div key={name}>
-                <dt className="text-zinc-500">{name}</dt>
-                <dd className="font-mono text-zinc-100">{value}</dd>
-              </div>
-            ))}
-          </dl>
+        <div className="space-y-3">
           {result.input === "blank frames" && (
-            <p className="text-xs text-amber-200">No camera was available, so blank frames were used. Real signing will differ.</p>
+            <Notice kind="caution" title="Measured without a camera"><p>Blank frames were used, so real signing will be slower or faster than this.</p></Notice>
           )}
-          <button type="button" className={SECONDARY} onClick={copy}>
-            <Copy className="h-4 w-4" /> {copied ? "Copied" : "Copy JSON"}
-          </button>
-          <details className="text-xs text-zinc-400">
-            <summary className="cursor-pointer">Show JSON</summary>
-            <pre className="mt-2 max-h-48 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2 font-mono text-[11px] text-zinc-300">
-              {JSON.stringify(result, null, 2)}
-            </pre>
-            <p className="mt-2">Save it with <code className="font-mono">node scripts/benchmark_report.mjs add result.json</code></p>
+          <DataRows rows={rows} />
+          <CopyButton text={() => JSON.stringify(result, null, 2)} />
+          <details className="text-sm">
+            <summary className="font-semibold">Keep this result</summary>
+            <p className="my-2 text-soft">Save the JSON as result.json, then run <code className="font-mono text-xs">node scripts/benchmark_report.mjs add result.json</code></p>
+            <pre tabIndex={0} aria-label="Benchmark JSON" className="max-h-48 overflow-auto border border-hair bg-field p-3 font-mono text-xs">{JSON.stringify(result, null, 2)}</pre>
           </details>
         </div>
       )}
-    </section>
+    </Section>
   );
 }
