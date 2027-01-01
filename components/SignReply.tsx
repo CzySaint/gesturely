@@ -1,13 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Hand, Mic, MicOff, Play, Shuffle } from "lucide-react";
+import { Mic, MicOff, Play } from "lucide-react";
 import { clearCanvas, drawFrame } from "@/lib/drawing";
 import { openLexicon, type Clip, type Lexicon } from "@/lib/lexicon";
 import type { Language } from "@/lib/normalizeLandmarks";
 import { orderGlosses } from "@/lib/translate";
 import { textToGlosses, type GlossItem } from "@/lib/vocabulary";
-import { CARD, FIELD, PRIMARY, SECONDARY } from "./ui";
+import { Badge } from "./ui/Badge";
 
 interface Recognition {
   lang: string;
@@ -49,6 +49,7 @@ export function SignReply({ language }: { language: Language }) {
   const [index, setIndex] = useState(-1);
   const [listening, setListening] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [ordering, setOrdering] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const recognitionRef = useRef<Recognition | null>(null);
   const step = steps[index];
@@ -64,6 +65,7 @@ export function SignReply({ language }: { language: Language }) {
   );
   const translate = useCallback(
     async (sentence: string) => {
+      setNote(null);
       const lexicon = await openLexicon(language);
       await show(textToGlosses(sentence, language, lexicon.glosses.filter((gloss) => gloss.length > 1)));
     },
@@ -100,7 +102,7 @@ export function SignReply({ language }: { language: Language }) {
     if (listening) return recognitionRef.current?.stop();
     const { SpeechRecognition, webkitSpeechRecognition } = window as RecognitionWindow;
     const Recognizer = SpeechRecognition ?? webkitSpeechRecognition;
-    if (!Recognizer) return setNote("Voice input is not available in this browser. Type instead.");
+    if (!Recognizer) return setNote("This browser has no voice input. Type instead.");
     const recognition = new Recognizer();
     recognition.lang = "en-US";
     recognition.interimResults = false;
@@ -118,19 +120,18 @@ export function SignReply({ language }: { language: Language }) {
   };
 
   const reorder = async () => {
+    setOrdering(true);
     const { items: ordered, source, reason } = await orderGlosses(items, language);
-    setNote(source === "gemini" ? "Order suggested by an online model. Not checked by a signer." : `${reason}. Order unchanged.`);
+    setOrdering(false);
+    setNote(source === "gemini" ? "Order suggested by an online model. No signer has checked it." : `${reason}. Order unchanged.`);
     await show(ordered);
   };
 
   const missing = steps.filter(({ clip }) => !clip).length;
   return (
-    <section className={CARD}>
-      <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
-        <Hand className="h-4 w-4 text-cyan-400" /> English to sign
-      </h2>
+    <div>
       <form
-        className="mt-3 flex gap-2"
+        className="flex gap-2"
         onSubmit={(event: FormEvent) => {
           event.preventDefault();
           void translate(text);
@@ -140,75 +141,77 @@ export function SignReply({ language }: { language: Language }) {
           value={text}
           onChange={(event) => setText(event.target.value)}
           maxLength={120}
-          placeholder="Type a reply"
+          name="reply"
+          autoComplete="off"
+          placeholder="Thank you, see you tomorrow…"
           aria-label="Reply to show in sign"
-          className={FIELD}
+          className="field min-w-0 flex-1"
         />
-        <button type="button" onClick={listen} className={SECONDARY} aria-label={listening ? "Stop listening" : "Speak a reply"}>
-          {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+        <button type="button" onClick={listen} className="key" aria-pressed={listening} aria-label={listening ? "Stop listening" : "Speak a reply"}>
+          {listening ? <MicOff aria-hidden /> : <Mic aria-hidden />}
         </button>
-        <button type="submit" className={PRIMARY} disabled={!text.trim()}>
-          <Play className="h-4 w-4" /> Sign
-        </button>
+        <button type="submit" className="key" disabled={!text.trim()}><Play aria-hidden /> Sign</button>
       </form>
-      <p className="mt-1.5 text-[11px] text-zinc-500">
-        Voice input may use your browser&apos;s cloud speech service. Typing stays on this device.
+      <p className="mt-2 text-sm text-soft">
+        Typing stays on this device. Voice input may use your browser’s cloud speech service.
       </p>
 
-      <div className="relative mt-3 aspect-[4/3] overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
-        <canvas ref={canvasRef} className={`h-full w-full object-contain ${step?.clip ? "" : "invisible"}`} />
+      <div className="optic relative mt-3 aspect-[4/3] overflow-hidden rounded-[6px]">
+        <canvas ref={canvasRef} aria-hidden className={`h-full w-full object-contain ${step?.clip ? "" : "invisible"}`} />
         {!step?.clip && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center">
-            <span className="font-mono text-6xl font-bold text-zinc-300">{step?.caption}</span>
-            {step && (
-              <span className="rounded border border-amber-400/40 px-2 py-0.5 text-[11px] text-amber-300">
-                Reference clip missing — schematic preview
-              </span>
+            {step ? (
+              <>
+                <span className="text-7xl font-bold">{step.caption}</span>
+                <Badge tone="caution" icon="untrained">No recording of this letter yet</Badge>
+                <span className="text-sm text-soft">This shows which letter to spell, not how the hand looks</span>
+              </>
+            ) : (
+              <span className="text-soft">{steps.length ? "Done" : "Plays real recordings of signers. Nothing is generated."}</span>
             )}
-            <span className="text-xs text-zinc-500">
-              {step
-                ? "This shows which letter to spell, not how the hand looks"
-                : steps.length
-                  ? "Done"
-                  : "Plays real recordings of signers. Nothing is generated."}
-            </span>
           </div>
         )}
         {step?.clip && (
-          <span className="absolute inset-x-2 bottom-2 flex justify-between font-mono text-xs text-zinc-300">
-            <strong className="text-cyan-300">{step.caption}</strong>
+          <span className="absolute inset-x-3 bottom-2 flex items-baseline justify-between gap-3 text-sm">
+            <strong className="text-xl text-key">{step.caption}</strong>
             {step.clip.origin === "yours" ? "Recorded in this browser" : "Reference recording"}
           </span>
         )}
       </div>
 
       {steps.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          {steps.map(({ caption, clip }, i) => (
-            <button
-              key={i}
-              type="button"
-              onClick={() => setIndex(i)}
-              className={`rounded-md border px-1.5 py-0.5 font-mono text-[11px] ${
-                i === index ? "border-cyan-400 text-cyan-300" : clip ? "border-zinc-700 text-zinc-200" : "border-zinc-800 text-zinc-500"
-              }`}
-            >
-              {caption}
-            </button>
-          ))}
-          <button type="button" onClick={() => setIndex(0)} className="px-1.5 text-[11px] text-cyan-400">Replay</button>
-          {items.length > 1 && (
-            <button type="button" onClick={reorder} className="inline-flex items-center gap-1 px-1.5 text-[11px] text-cyan-400">
-              <Shuffle className="h-3 w-3" /> Suggest sign order online (free tier — demo text only)
-            </button>
-          )}
-        </div>
+        <>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {steps.map(({ caption, clip }, i) => (
+              <button
+                key={i}
+                type="button"
+                aria-current={i === index ? "step" : undefined}
+                aria-label={`Play ${caption}${clip ? "" : ", no recording"}`}
+                onClick={() => setIndex(i)}
+                className={`min-h-9 min-w-9 rounded-[4px] border-[1.5px] px-2 text-sm font-semibold ${
+                  i === index ? "border-ink bg-ink text-canvas" : clip ? "border-line bg-field" : "border-dashed border-line text-soft"
+                }`}
+              >
+                {caption}
+              </button>
+            ))}
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" onClick={() => setIndex(0)} className="key">Play again</button>
+            {items.length > 1 && (
+              <button type="button" onClick={reorder} disabled={ordering} className="key">
+                {ordering ? "Asking Gemini…" : "Suggest sign order online"}
+              </button>
+            )}
+          </div>
+        </>
       )}
       {(note || missing > 0) && (
-        <p role="status" className="mt-2 text-[11px] text-zinc-400">
-          {note ?? `${missing} of ${steps.length} have no recording yet. Add some in Dataset.`}
+        <p role="status" className="mt-2 text-sm text-soft">
+          {note ?? `${missing} of ${steps.length} have no recording yet. Record some under Record.`}
         </p>
       )}
-    </section>
+    </div>
   );
 }

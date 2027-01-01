@@ -1,12 +1,20 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Camera, CameraOff, Check, Download, RotateCcw, SkipForward, Square, Trash2 } from "lucide-react";
-import { CameraView } from "@/components/CameraView";
-import { ErrorNote, StatusBadge } from "@/components/Status";
+import { Activity, Camera, Check, Download, RotateCcw, SkipForward, Square, Trash2 } from "lucide-react";
+import { DataDrawer, DRAWER_ID } from "@/components/inspector/DataDrawer";
+import { RECORD } from "@/components/record";
+import { RecordOverlay } from "@/components/RecordOverlay";
 import { TakeReplay } from "@/components/TakeReplay";
-import { CARD, DANGER, download, FIELD, PRIMARY, SECONDARY } from "@/components/ui";
+import { Badge } from "@/components/ui/Badge";
+import { Section } from "@/components/ui/Layout";
+import { Notice } from "@/components/ui/Notice";
+import { Skeleton, SkeletonGroup } from "@/components/ui/Skeleton";
+import { Viewfinder } from "@/components/Viewfinder";
 import { clearTakes, listTakes, saveTake } from "@/lib/db";
+import { download } from "@/lib/format";
+import type { InspectorSource } from "@/lib/inspector";
+import { MotionMeter } from "@/lib/motion";
 import { BACKGROUNDS, buildTake, exportTakes, LIGHTING, type SignerMetadata, type Take } from "@/lib/take";
 import type { TrackerPacket } from "@/lib/tracking";
 import { useGestureTracker } from "@/lib/useGestureTracker";
@@ -46,23 +54,26 @@ function framingHint(packet: TrackerPacket | null, words: boolean): string {
 function Choice<T extends string>({ label, value, options, onChange }: {
   label: string;
   value: T;
-  options: readonly T[];
+  options: readonly { value: T; label: string }[];
   onChange: (next: T) => void;
 }) {
   return (
-    <label className="block text-xs text-zinc-400">
+    <label className="block text-sm">
       {label}
-      <select value={value} onChange={(event) => onChange(event.target.value as T)} className={`mt-1 ${FIELD}`}>
-        {options.map((option) => <option key={option}>{option}</option>)}
+      <select value={value} onChange={(event) => onChange(event.target.value as T)} className="field mt-1">
+        {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>
     </label>
   );
 }
+const options = <T extends string>(values: readonly T[]) =>
+  values.map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }));
 
 export function DatasetStudio() {
   const [metadata, setMetadata] = useState(INITIAL);
   const [promptIndex, setPromptIndex] = useState(0);
-  const [takes, setTakes] = useState<Take[]>([]);
+  /** null while the saved recordings are being read */
+  const [takes, setTakes] = useState<Take[] | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -77,7 +88,12 @@ export function DatasetStudio() {
   });
   const { cameraActive, trackingState, cameraFacing } = tracker;
   const recorder = useTakeRecorder({ canRecord: trackingState === "tracking" });
-  onPacketRef.current = recorder.onPacket;
+  const meter = useRef(new MotionMeter());
+  const motion = useRef({ wrist: 0, energy: 0 });
+  onPacketRef.current = (packet) => {
+    motion.current = meter.current.update(packet.frame);
+    recorder.onPacket(packet);
+  };
   const { state } = recorder;
   const mirrored = cameraFacing === "user";
 
@@ -85,14 +101,15 @@ export function DatasetStudio() {
     try {
       setTakes(await listTakes());
     } catch {
-      setNote("This browser is blocking local storage, so recordings cannot be kept.");
+      setTakes([]);
+      setNote("This browser is blocking local storage, so recordings cannot be kept. Leave private browsing or allow site data.");
     }
   }, []);
   useEffect(() => void refresh(), [refresh]);
 
   const counts = useMemo(() => {
     const byLabel = new Map<string, number>();
-    for (const take of takes) {
+    for (const take of takes ?? []) {
       if (take.language !== metadata.language) continue;
       byLabel.set(take.label, (byLabel.get(take.label) ?? 0) + 1);
     }
@@ -142,6 +159,7 @@ export function DatasetStudio() {
   }, [record]);
 
   const save = () => {
+    if (!takes) return;
     try {
       download(`gesturely-${takes.length}-recordings.json`, exportTakes(takes));
       setNote(null);
@@ -150,173 +168,225 @@ export function DatasetStudio() {
     }
   };
 
-  return (
-    <div className="grid gap-4 lg:grid-cols-[300px_1fr_260px]">
-      <section className={`${CARD} space-y-3 self-start`}>
-        <h2 className="text-sm font-semibold text-zinc-100">Signer</h2>
-        <label className="flex gap-2 rounded-lg border border-cyan-400/30 bg-cyan-400/5 p-2.5 text-xs leading-relaxed text-zinc-200">
-          <input type="checkbox" checked={metadata.consentGiven} onChange={(event) => set({ consentGiven: event.target.checked })} className="mt-0.5" />
-          <span>
-            The signer (and a parent or guardian, if under 18) agrees to these hand, body and face
-            points being saved and used to train Gesturely. No video is saved.
-          </span>
-        </label>
-        <label className="block text-xs text-zinc-400">
-          Signer ID (a code, not a name)
-          <input value={metadata.signerId} onChange={(event) => set({ signerId: event.target.value.trim() })} placeholder="signer-01" maxLength={24} className={`mt-1 ${FIELD}`} />
-        </label>
-        <Choice
-          label="Language"
-          value={metadata.language}
-          options={["asl", "ksl"] as const}
-          onChange={(language) => {
-            recorder.cancel();
-            setPromptIndex(0);
-            set({ language });
-          }}
-        />
-        {metadata.language === "ksl" && (
-          <p className="text-[11px] text-amber-200">
-            For collecting data only. Gesturely cannot recognize KSL, and these prompts still need a fluent KSL signer&apos;s review.
-          </p>
-        )}
-        <label className="block text-xs text-zinc-400">
-          Dialect or region (optional)
-          <input value={metadata.dialect ?? ""} onChange={(event) => set({ dialect: event.target.value || null })} maxLength={60} className={`mt-1 ${FIELD}`} />
-        </label>
-        <Choice label="Dominant hand" value={metadata.dominantHand} options={["right", "left", "ambidextrous"] as const} onChange={(dominantHand) => set({ dominantHand })} />
-        <Choice label="Lighting" value={metadata.lightingCondition} options={LIGHTING} onChange={(lightingCondition) => set({ lightingCondition })} />
-        <Choice label="Background" value={metadata.background} options={BACKGROUNDS} onChange={(background) => set({ background })} />
-        <label className="block text-xs text-zinc-400">
-          Skin tone, self-reported (optional, Monk scale 1–10)
-          <select value={metadata.skinToneSelfReport ?? ""} onChange={(event) => set({ skinToneSelfReport: event.target.value || null })} className={`mt-1 ${FIELD}`}>
-            <option value="">Prefer not to say</option>
-            {Array.from({ length: 10 }, (_, i) => <option key={i}>{i + 1}</option>)}
-          </select>
-        </label>
-        <details className="text-xs text-zinc-400">
-          <summary className="cursor-pointer text-zinc-300">Fair testing checklist</summary>
-          <ul className="mt-1.5 list-disc space-y-1 pl-4">
-            <li>Several signers, with at least one never used in training</li>
-            <li>A range of skin tones, as reported by the signers</li>
-            <li>Left- and right-handed signers</li>
-            <li>Bright, dim and backlit rooms; plain and busy backgrounds</li>
-            <li>Children and adults, only with consent</li>
-          </ul>
-        </details>
-      </section>
+  const [inspecting, setInspecting] = useState(false);
+  const inspectKey = useRef<HTMLButtonElement | null>(null);
+  const inspected = useRef<InspectorSource>({ tracker, recognizer: null, motion: motion.current, words: [], language: metadata.language });
+  inspected.current = { tracker, recognizer: null, motion: motion.current, words: [], language: metadata.language };
 
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <p className="font-mono text-[11px] uppercase text-zinc-500">{prompt.category}</p>
-            <h2 className="text-2xl font-bold text-cyan-300">{prompt.gloss}</h2>
+  const checks = [
+    { name: "Consent given", done: metadata.consentGiven },
+    { name: "Signer ID entered", done: SIGNER_ID.test(metadata.signerId) },
+    { name: "Camera tracking", done: trackingState === "tracking" },
+  ];
+  const problem = recorder.error ?? note;
+
+  return (
+    <div className={RECORD.grid}>
+      <section aria-label="Recording booth" className={RECORD.booth}>
+        <div className={RECORD.prompt}>
+          <div className="min-w-0">
+            <p className="text-sm text-soft">Sign this {words ? "word" : "letter"}</p>
+            <h2 className="text-4xl [overflow-wrap:anywhere] sm:text-5xl">{prompt.gloss}</h2>
           </div>
-          <button
-            type="button"
-            className={SECONDARY}
-            disabled={tracker.cameraStarting}
-            onClick={() => (cameraActive ? tracker.stopCamera() : void tracker.startCamera("user"))}
-          >
-            {cameraActive ? <CameraOff className="h-4 w-4" /> : <Camera className="h-4 w-4" />}
-            {cameraActive ? "Stop camera" : "Start camera"}
-          </button>
+          <p className="text-right text-sm text-soft">
+            {prompt.motion ? "Moving sign: pause to finish" : "Hold the shape still"}
+            <span className="block">{promptIndex + 1} of {prompts.length}</span>
+          </p>
         </div>
 
-        <CameraView tracker={tracker} mirrored={mirrored} className="aspect-[4/3]">
-          <div aria-hidden className={`pointer-events-none absolute rounded-3xl border-2 border-dashed border-cyan-400/30 ${words ? "inset-x-[14%] inset-y-[5%]" : "inset-x-[27%] inset-y-[14%]"}`} />
-          <div className="absolute inset-x-3 top-3 flex justify-between gap-2">
-            <StatusBadge tracking={trackingState} model={null} telemetry={tracker.telemetry} />
-            {trackingState === "tracking" && (
-              <span className="rounded-lg bg-zinc-950/85 px-2.5 py-1 text-[11px] text-zinc-200">{framingHint(tracker.packet, words)}</span>
-            )}
-          </div>
-          {busy && (
-            <div role="status" className="absolute inset-0 flex items-center justify-center bg-zinc-950/30">
-              <span className="rounded-2xl bg-zinc-950/85 px-6 py-4 text-center text-4xl font-bold text-zinc-50">
-                {state.phase === "countdown" ? state.secondsLeft : "Sign now"}
-                {state.phase === "recording" && (
-                  <span className="mt-1 block font-mono text-xs text-rose-300">
-                    {state.frames} frames · {prompt.motion ? "pause to finish" : "hold still"}
-                  </span>
-                )}
-              </span>
+        <Viewfinder
+          tracker={tracker}
+          mirrored={mirrored}
+          className={RECORD.picture}
+          frame={words ? "inset-x-[14%] bottom-[5%] top-[3.25rem]" : "inset-x-[27%] bottom-[14%] top-[max(14%,3.25rem)]"}
+          off="Press Start camera, then keep the hand inside the frame lines."
+        >
+          {trackingState === "tracking" && state.phase === "idle" && (
+            <p role="status" className="absolute inset-x-0 bottom-0 bg-black px-4 py-2 text-lg font-bold">{framingHint(tracker.packet, words)}</p>
+          )}
+          <RecordOverlay state={state} motion={prompt.motion} />
+          {state.phase === "review" && (
+            <div className="absolute inset-0 flex flex-col bg-black">
+              <p className="px-4 py-2"><strong className="text-lg">Replay of {state.label}</strong> <span className="text-sm text-soft">{state.packets.length} frames. Keep it only if it is right.</span></p>
+              <TakeReplay packets={state.packets} mirrored={mirrored} className="min-h-0 w-full flex-1" />
             </div>
           )}
-        </CameraView>
-
-        <ErrorNote message={tracker.cameraError ?? recorder.error ?? note} />
+        </Viewfinder>
 
         {state.phase === "review" ? (
-          <div className={CARD}>
-            <p className="mb-2 text-sm text-zinc-200">
-              Review <strong>{state.label}</strong> · {state.packets.length} frames
-            </p>
-            <TakeReplay packets={state.packets} mirrored={mirrored} />
-            <div className="mt-3 grid grid-cols-3 gap-2">
-              <button type="button" onClick={keep} className={PRIMARY} disabled={!metadata.consentGiven}><Check className="h-4 w-4" /> Keep</button>
-              <button type="button" onClick={record} className={SECONDARY} disabled={!ready}><RotateCcw className="h-4 w-4" /> Re-record</button>
-              <button type="button" onClick={next} className={SECONDARY}><SkipForward className="h-4 w-4" /> Skip</button>
-            </div>
+          <div className="grid grid-cols-3 gap-2">
+            <button type="button" onClick={keep} className="key key-go" disabled={!metadata.consentGiven}><Check aria-hidden /> Keep</button>
+            <button type="button" onClick={record} className="key" disabled={!ready}><RotateCcw aria-hidden /> Re-record</button>
+            <button type="button" onClick={next} className="key"><SkipForward aria-hidden /> Skip</button>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-2">
+          <div className={RECORD.keys}>
             {state.phase === "recording" ? (
-              <button type="button" onClick={recorder.stop} className={PRIMARY}><Square className="h-4 w-4" /> Stop now</button>
+              <button type="button" onClick={recorder.stop} className="key"><Square aria-hidden /> Stop now</button>
+            ) : cameraActive ? (
+              <button type="button" onClick={record} disabled={!ready || busy} className="key key-go">Record<span className="hidden lg:inline"> (space bar)</span></button>
             ) : (
-              <button type="button" onClick={record} disabled={!ready || busy} className={PRIMARY}>Record (Space)</button>
+              <button type="button" onClick={() => void tracker.startCamera("user")} disabled={tracker.cameraStarting} className="key key-go">
+                <Camera aria-hidden /> {tracker.cameraStarting ? "Starting…" : "Start camera"}
+              </button>
             )}
-            <button type="button" onClick={next} disabled={busy} className={SECONDARY}><SkipForward className="h-4 w-4" /> Skip</button>
+            <button type="button" onClick={next} disabled={busy} className="key"><SkipForward aria-hidden /> Skip</button>
           </div>
         )}
-        {!ready && !busy && state.phase !== "review" && (
-          <p className="text-xs text-zinc-400">To record: get consent, enter a signer ID and start the camera.</p>
-        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+          <ul aria-label="Needed before recording" className="flex flex-wrap gap-x-5 gap-y-1">
+            {checks.map(({ name, done }) => (
+              <li key={name}>
+                <Badge tone={done ? "ready" : "off"} icon={done ? "ok" : "untrained"}>{name}<span className="sr-only">{done ? ": done" : ": not yet"}</span></Badge>
+              </li>
+            ))}
+          </ul>
+          <div className="flex gap-2">
+            {cameraActive && <button type="button" className="key" onClick={tracker.stopCamera}><Square aria-hidden /> Stop camera</button>}
+            <button ref={inspectKey} type="button" className="key" aria-expanded={inspecting} aria-controls={DRAWER_ID} onClick={() => setInspecting((shown) => !shown)}>
+              <Activity aria-hidden /> Data
+            </button>
+          </div>
+        </div>
+        {problem && <Notice kind="error" title="Not recorded"><p>{problem}</p></Notice>}
       </section>
 
-      <section className={`${CARD} self-start`}>
-        <h2 className="text-sm font-semibold text-zinc-100">Prompts</h2>
-        <div className="mt-2 flex max-h-80 flex-wrap gap-1 overflow-y-auto">
-          {prompts.map(({ gloss }, i) => (
-            <button
-              key={gloss}
-              type="button"
-              disabled={busy}
-              onClick={() => {
+      <div className={RECORD.side}>
+        <Section title="Consent and signer">
+          <label className="flex gap-3 border-y border-hair bg-panel px-3 py-3 leading-snug">
+            <input type="checkbox" name="consent" checked={metadata.consentGiven} onChange={(event) => set({ consentGiven: event.target.checked })} className="mt-0.5 h-6 w-6 shrink-0 accent-ink" />
+            <span>
+              The signer (and a parent or guardian, if under 18) agrees to these hand, body and face points being
+              saved and used to train Gesturely. No video is saved.
+            </span>
+          </label>
+          <div className="mt-4 grid grid-cols-2 gap-3">
+            <label className="block text-sm">
+              Signer ID
+              <input
+                value={metadata.signerId}
+                onChange={(event) => set({ signerId: event.target.value.trim() })}
+                name="signer"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="signer-01…"
+                maxLength={24}
+                aria-describedby="signer-help"
+                className="field mt-1"
+              />
+            </label>
+            <Choice
+              label="Language"
+              value={metadata.language}
+              options={[{ value: "asl", label: "ASL" }, { value: "ksl", label: "KSL" }]}
+              onChange={(language) => {
                 recorder.cancel();
-                setPromptIndex(i);
+                setPromptIndex(0);
+                set({ language });
               }}
-              className={`rounded-md border px-1.5 py-1 font-mono text-[11px] ${
-                i === promptIndex ? "border-cyan-400 text-cyan-300" : counts.has(gloss) ? "border-emerald-400/40 text-emerald-300" : "border-zinc-800 text-zinc-400"
-              }`}
+            />
+          </div>
+          <p id="signer-help" className="mt-1.5 text-sm text-soft">Use a code of 2 to 24 letters, digits, - or _, never a name.</p>
+          {metadata.language === "ksl" && (
+            <p className="mt-2 text-sm text-caution">
+              For collecting data only. Gesturely cannot recognize KSL, and a fluent KSL signer still has to review these prompts.
+            </p>
+          )}
+          <details className="mt-4 border-t border-hair pt-3">
+            <summary className="min-h-8 font-semibold">Recording conditions</summary>
+            <div className="mt-2 grid grid-cols-2 gap-3">
+              <Choice label="Dominant hand" value={metadata.dominantHand} options={options(["right", "left", "ambidextrous"] as const)} onChange={(dominantHand) => set({ dominantHand })} />
+              <Choice label="Lighting" value={metadata.lightingCondition} options={options(LIGHTING)} onChange={(lightingCondition) => set({ lightingCondition })} />
+              <Choice label="Background" value={metadata.background} options={options(BACKGROUNDS)} onChange={(background) => set({ background })} />
+              <label className="block text-sm">
+                Dialect or region
+                <input value={metadata.dialect ?? ""} name="dialect" autoComplete="off" placeholder="Optional" onChange={(event) => set({ dialect: event.target.value || null })} maxLength={60} className="field mt-1" />
+              </label>
+              <label className="col-span-2 block text-sm">
+                Skin tone, as the signer describes it (optional, Monk scale 1–10)
+                <select value={metadata.skinToneSelfReport ?? ""} onChange={(event) => set({ skinToneSelfReport: event.target.value || null })} className="field mt-1">
+                  <option value="">Prefer not to say</option>
+                  {Array.from({ length: 10 }, (_, i) => <option key={i}>{i + 1}</option>)}
+                </select>
+              </label>
+            </div>
+          </details>
+          <details className="mt-3 border-t border-hair pt-3">
+            <summary className="min-h-8 font-semibold">Fair testing checklist</summary>
+            <ul className="mt-1 list-disc space-y-1 pl-5 text-sm">
+              <li>Several signers, with at least one never used in training</li>
+              <li>A range of skin tones, as reported by the signers</li>
+              <li>Left- and right-handed signers</li>
+              <li>Bright, dim and backlit rooms; plain and busy backgrounds</li>
+              <li>Children and adults, only with consent</li>
+            </ul>
+          </details>
+        </Section>
+
+        <Section title="Prompts" aside={takes && <span className="text-sm text-soft">{counts.size} of {prompts.length} recorded</span>}>
+          {!takes ? (
+            <SkeletonGroup label="your recordings" className="flex flex-wrap gap-1.5">
+              {Array.from({ length: 30 }, (_, i) => <Skeleton key={i} className="h-9 w-10" />)}
+            </SkeletonGroup>
+          ) : (
+            <div className="flex max-h-72 flex-wrap gap-1.5 overflow-y-auto p-1">
+              {prompts.map(({ gloss }, i) => {
+                const count = counts.get(gloss);
+                return (
+                  <button
+                    key={gloss}
+                    type="button"
+                    disabled={busy}
+                    aria-current={i === promptIndex ? "true" : undefined}
+                    aria-label={`${gloss}, ${count ? `${count} recorded` : "not recorded"}`}
+                    onClick={() => {
+                      recorder.cancel();
+                      setPromptIndex(i);
+                    }}
+                    className={`inline-flex min-h-9 min-w-9 items-center justify-center gap-1 rounded-[4px] border-[1.5px] px-2 text-sm font-semibold pointer-coarse:min-h-11 ${
+                      i === promptIndex ? "border-ink bg-ink text-canvas" : count ? "border-ready bg-field text-ready" : "border-line bg-field"
+                    }`}
+                  >
+                    {count ? <Check aria-hidden className="h-3.5 w-3.5" /> : null}{gloss}{count ? <span className="font-mono text-xs">{count}</span> : null}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </Section>
+
+        <Section title="Saved recordings" aside={takes && <span className="text-sm text-soft">{takes.length} in this browser</span>}>
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" onClick={save} disabled={!takes?.length || !metadata.consentGiven} className="key"><Download aria-hidden /> Export all</button>
+            <button
+              type="button"
+              disabled={!takes?.length}
+              className="key key-danger"
+              onBlur={() => setConfirmDelete(false)}
+              onClick={async () => {
+                if (!confirmDelete) return setConfirmDelete(true);
+                await clearTakes();
+                setConfirmDelete(false);
+                await refresh();
+              }}
             >
-              {gloss}{counts.has(gloss) ? ` ${counts.get(gloss)}` : ""}
+              <Trash2 aria-hidden /> {confirmDelete ? "Really delete all?" : "Delete all"}
             </button>
-          ))}
-        </div>
-        <p className="mt-3 text-xs text-zinc-300">{takes.length} recordings saved in this browser</p>
-        <div className="mt-2 grid gap-2">
-          <button type="button" onClick={save} disabled={!takes.length || !metadata.consentGiven} className={PRIMARY}>
-            <Download className="h-4 w-4" /> Export all
-          </button>
-          <button
-            type="button"
-            disabled={!takes.length}
-            className={DANGER}
-            onClick={async () => {
-              if (!confirmDelete) return setConfirmDelete(true);
-              await clearTakes();
-              setConfirmDelete(false);
-              await refresh();
-            }}
-          >
-            <Trash2 className="h-4 w-4" /> {confirmDelete ? "Tap again to delete all" : "Delete all"}
-          </button>
-        </div>
-        <p className="mt-2 text-[11px] leading-relaxed text-zinc-500">
-          Nothing is uploaded. To train, export and pass the file to ml/data_prep.py.
-        </p>
-      </section>
+          </div>
+          <p className="mt-2 text-sm text-soft">Nothing is uploaded. To train, export the file and give it to ml/data_prep.py.</p>
+        </Section>
+      </div>
+
+      {inspecting && (
+        <DataDrawer
+          source={inspected}
+          onClose={() => {
+            setInspecting(false);
+            inspectKey.current?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }

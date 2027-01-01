@@ -1,35 +1,41 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { DatasetStudio } from "@/components/DatasetStudio";
-import { Toggle } from "@/components/ModeToggle";
+import { HEADERS } from "@/components/headers";
+import { RecordSkeleton } from "@/components/skeletons";
 import { TeachSign } from "@/components/TeachSign";
+import { PAGE, PageHeader } from "@/components/ui/Layout";
+import { Segmented } from "@/components/ui/Segmented";
 
-export default function RecordPage() {
-  const [tab, setTab] = useState<"dataset" | "teach">("dataset");
-  useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("tab") === "teach") setTab("teach");
-  }, []);
+/** The tab is part of the address, so it can be linked to. */
+function Record() {
+  const router = useRouter();
+  const teach = useSearchParams().get("tab") === "teach";
   return (
-    <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6">
-      <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold text-zinc-100">Dataset studio</h1>
-          <p className="text-xs text-zinc-400">
-            Record real signing as landmarks. Video never leaves the camera view and is never saved.
-          </p>
-        </div>
-        <Toggle
-          label="Studio tab"
-          value={tab}
-          onChange={setTab}
+    <main className={PAGE}>
+      <PageHeader {...(teach ? HEADERS.teach : HEADERS.record)}>
+        <Segmented
+          label="What to do here"
+          hideLabel
+          value={teach ? "teach" : "dataset"}
+          onChange={(tab) => router.replace(tab === "teach" ? "/record?tab=teach" : "/record", { scroll: false })}
           options={[
-            { value: "dataset", label: "Record dataset" },
-            { value: "teach", label: "Teach a Sign" },
+            { value: "dataset", label: "Record for training" },
+            { value: "teach", label: "Teach a sign" },
           ]}
         />
-      </header>
-      {tab === "dataset" ? <DatasetStudio /> : <TeachSign />}
+      </PageHeader>
+      {teach ? <TeachSign /> : <DatasetStudio />}
     </main>
+  );
+}
+
+export default function RecordPage() {
+  return (
+    <Suspense fallback={<RecordSkeleton />}>
+      <Record />
+    </Suspense>
   );
 }

@@ -1,11 +1,16 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Camera, CameraOff, Download, Square, Trash2, Upload } from "lucide-react";
-import { CameraView } from "@/components/CameraView";
-import { ResultCard } from "@/components/ResultCard";
-import { ErrorNote, StatusBadge } from "@/components/Status";
-import { CARD, DANGER, download, FIELD, PRIMARY, SECONDARY } from "@/components/ui";
+import { Activity, Camera, Download, Square, Trash2, Upload } from "lucide-react";
+import { DataDrawer, DRAWER_ID } from "@/components/inspector/DataDrawer";
+import { Reading } from "@/components/Reading";
+import { RECORD } from "@/components/record";
+import { RecordOverlay } from "@/components/RecordOverlay";
+import { Badge } from "@/components/ui/Badge";
+import { Section } from "@/components/ui/Layout";
+import { Notice } from "@/components/ui/Notice";
+import { Skeleton, SkeletonGroup } from "@/components/ui/Skeleton";
+import { Viewfinder } from "@/components/Viewfinder";
 import { deleteSign, saveSign, saveSigns } from "@/lib/db";
 import {
   comparable,
@@ -18,6 +23,8 @@ import {
   saveMatchSettings,
   type MatchSettings,
 } from "@/lib/fewShot";
+import { download } from "@/lib/format";
+import type { InspectorSource } from "@/lib/inspector";
 import type { Language } from "@/lib/normalizeLandmarks";
 import type { SignDescription } from "@/lib/recognition";
 import type { TrackerPacket } from "@/lib/tracking";
@@ -115,77 +122,45 @@ export function TeachSign() {
     setSettings(next);
     saveMatchSettings(next);
   };
-  const slider = (key: keyof MatchSettings, label: string, min: number, max: number) => (
-    <label className="block text-xs text-zinc-400">
-      {label}: <span className="font-mono text-zinc-200">{settings[key].toFixed(2)}</span>
-      <input type="range" min={min} max={max} step={0.01} value={settings[key]} onChange={(event) => change({ ...settings, [key]: Number(event.target.value) })} className="mt-1 w-full accent-cyan-400" />
+  const slider = (key: keyof MatchSettings, label: string, help: string, min: number, max: number) => (
+    <label className="block">
+      <span className="flex justify-between gap-3 font-semibold">{label} <span className="font-mono text-sm">{settings[key].toFixed(2)}</span></span>
+      <input type="range" min={min} max={max} step={0.01} value={settings[key]} onChange={(event) => change({ ...settings, [key]: Number(event.target.value) })} className="h-11 w-full accent-ink" />
+      <span className="block text-sm text-soft">{help}</span>
     </label>
   );
 
-  return (
-    <div className="grid gap-4 lg:grid-cols-[1.2fr_1fr]">
-      <div className="space-y-3">
-        <CameraView tracker={tracker} mirrored={cameraFacing === "user"} className="aspect-[4/3]">
-          <div className="absolute left-3 top-3">
-            <StatusBadge tracking={trackingState} model={null} telemetry={tracker.telemetry} />
-          </div>
-          {teaching && (
-            <div role="status" className="absolute inset-0 flex items-center justify-center bg-zinc-950/30">
-              <span className="rounded-2xl bg-zinc-950/85 px-6 py-4 text-center text-4xl font-bold text-zinc-50">
-                {state.phase === "countdown" ? state.secondsLeft : "Sign now"}
-                {state.phase === "recording" && <span className="mt-1 block text-xs text-rose-300">Pause to finish</span>}
-              </span>
-            </div>
-          )}
-        </CameraView>
-        <div className="flex gap-2">
-          <button type="button" className={SECONDARY} disabled={tracker.cameraStarting} onClick={() => (cameraActive ? tracker.stopCamera() : void tracker.startCamera("user"))}>
-            {cameraActive ? <CameraOff className="h-4 w-4" /> : <Camera className="h-4 w-4" />}
-            {cameraActive ? "Stop camera" : "Start camera"}
-          </button>
-          {state.phase === "recording" && (
-            <button type="button" className={PRIMARY} onClick={recorder.stop}><Square className="h-4 w-4" /> Stop now</button>
-          )}
-        </div>
-        <ErrorNote message={tracker.cameraError ?? recorder.error} />
-        <ResultCard result={recognizer.result} demoLetter={null} />
-      </div>
+  const [inspecting, setInspecting] = useState(false);
+  const nameRef = useRef<HTMLInputElement | null>(null);
+  const inspectKey = useRef<HTMLButtonElement | null>(null);
+  const inspected = useRef<InspectorSource>({ tracker, recognizer, motion: recognizer.motion, words: [], language });
+  inspected.current = { tracker, recognizer, motion: recognizer.motion, words: [], language };
+  const enough = examples.length >= MIN_EXAMPLES;
 
-      <div className="space-y-3">
-        <section className={CARD}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-zinc-100">Teach a sign</h2>
-            <span className="rounded border border-amber-400/40 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
-              Experimental: few-shot, not benchmarked
-            </span>
+  return (
+    <div className={RECORD.grid}>
+      <section aria-label="Teaching booth" className={RECORD.booth}>
+        <div className={RECORD.prompt}>
+          <div className="min-w-0">
+            <p className="text-sm text-soft">Your sign</p>
+            {name ? (
+              <h2 className="text-4xl [overflow-wrap:anywhere] sm:text-5xl">{name}</h2>
+            ) : (
+              <button type="button" className="link min-h-11 text-2xl" onClick={() => nameRef.current?.focus()}>Name it first</button>
+            )}
           </div>
-          <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-            Start with your hands down, make the sign, then pause. Record it at least {MIN_EXAMPLES} times.
-            {recognizer.model.status === "ready"
-              ? " Signs are compared using the trained model."
-              : " No trained model is loaded, so signs are compared by hand shape and movement (experimental)."}
-          </p>
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            <select
-              value={language}
-              aria-label="Sign language"
-              className={FIELD}
-              disabled={teaching}
-              onChange={(event) => {
-                setLanguage(event.target.value as Language);
-                setExamples([]);
-              }}
-            >
-              <option value="asl">ASL</option>
-              <option value="ksl">KSL</option>
-            </select>
-            <input value={dialect} onChange={(event) => setDialect(event.target.value)} maxLength={60} placeholder="Region or dialect" aria-label="Region or dialect" className={FIELD} />
-          </div>
-          <input value={gloss} onChange={(event) => setGloss(event.target.value)} maxLength={30} placeholder="Name of the sign" aria-label="Name of the sign" className={`mt-3 ${FIELD}`} />
-          <div className="mt-2 flex flex-wrap items-center gap-2">
+          <Badge tone="caution" icon="warning">Experimental Few-Shot</Badge>
+        </div>
+        <Viewfinder tracker={tracker} mirrored={cameraFacing === "user"} className={RECORD.picture} frame="inset-x-[14%] bottom-[5%] top-[3.25rem]" off="Press Start camera. Keep your head, shoulders and hands inside the frame lines.">
+          <RecordOverlay state={state} motion />
+        </Viewfinder>
+        <div className={RECORD.keys}>
+          {state.phase === "recording" ? (
+            <button type="button" className="key" onClick={recorder.stop}><Square aria-hidden /> Stop now</button>
+          ) : cameraActive ? (
             <button
               type="button"
-              className={examples.length < MIN_EXAMPLES ? PRIMARY : SECONDARY}
+              className={`key ${enough ? "" : "key-go"}`}
               disabled={!name || trackingState !== "tracking" || teaching || examples.length >= MAX_EXAMPLES}
               onClick={() => {
                 setNote(null);
@@ -194,41 +169,95 @@ export function TeachSign() {
             >
               Record example {Math.min(examples.length + 1, MAX_EXAMPLES)}
             </button>
-            <button type="button" className={PRIMARY} disabled={!name || examples.length < MIN_EXAMPLES || teaching} onClick={save}>
-              Save sign
+          ) : (
+            <button type="button" className="key key-go" disabled={tracker.cameraStarting} onClick={() => void tracker.startCamera("user")}>
+              <Camera aria-hidden /> {tracker.cameraStarting ? "Starting…" : "Start camera"}
             </button>
-            {examples.length > 0 && (
-              <button type="button" className={DANGER} disabled={teaching} onClick={() => setExamples((previous) => previous.slice(0, -1))}>
-                Undo last
-              </button>
-            )}
-          </div>
-          <p className="mt-2 text-xs text-zinc-300">{examples.length} of {MIN_EXAMPLES} needed (up to {MAX_EXAMPLES})</p>
-          {note && <p role="status" className="mt-1 text-xs text-cyan-300">{note}</p>}
-        </section>
+          )}
+          <button ref={inspectKey} type="button" className="key" aria-expanded={inspecting} aria-controls={DRAWER_ID} onClick={() => setInspecting((shown) => !shown)}>
+            <Activity aria-hidden /> Data
+          </button>
+        </div>
+        {cameraActive && !name && <p className="text-sm text-caution">Name the sign to record it.</p>}
+        {recorder.error && <Notice kind="error" title="Not recorded"><p>{recorder.error}</p></Notice>}
+        <div className="flex flex-wrap items-start justify-between gap-6 pt-3">
+          <div className="min-w-0 flex-1 basis-72"><Reading result={recognizer.result} model={recognizer.model} demoLetter={null} /></div>
+          {cameraActive && <button type="button" className="key" onClick={tracker.stopCamera}><Square aria-hidden /> Stop camera</button>}
+        </div>
+      </section>
 
-        <section className={CARD}>
-          <h2 className="text-sm font-semibold text-zinc-100">Your signs</h2>
-          <ul className="mt-2 space-y-1.5 text-sm text-zinc-200">
-            {signs.map((sign) => (
-              <li key={sign.id} className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5">
-                <span className="break-all">{sign.gloss} <span className="text-xs text-zinc-500">{sign.language.toUpperCase()}{sign.dialect ? ` · ${sign.dialect}` : ""} · {sign.examples.length} examples</span>
-                  {outdated(sign.descriptor) && <span className="block text-xs text-amber-300">Made with another version, so it is not recognized. Record it again.</span>}
-                </span>
-                <button type="button" aria-label={`Delete ${sign.gloss}`} className="text-zinc-500 hover:text-rose-300" onClick={() => void deleteSign(sign.id).then(refreshSigns)}>
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </li>
-            ))}
-            {signs.length === 0 && <li className="text-xs text-zinc-500">None yet</li>}
-          </ul>
-          <div className="mt-3 flex gap-2">
-            <button type="button" className={SECONDARY} disabled={!signs.length} onClick={() => download("gesturely-sign-pack.json", exportPack(signs))}>
-              <Download className="h-4 w-4" /> Export pack
-            </button>
-            <button type="button" className={SECONDARY} onClick={() => fileRef.current?.click()}>
-              <Upload className="h-4 w-4" /> Import pack
-            </button>
+      <div className={RECORD.side}>
+        <Section title="New sign">
+          <div className="grid grid-cols-2 gap-3">
+            <label className="col-span-2 block text-sm">
+              Name of the sign
+              <input ref={nameRef} value={gloss} onChange={(event) => setGloss(event.target.value)} name="sign" autoComplete="off" maxLength={30} placeholder="MOTHER…" className="field mt-1" />
+            </label>
+            <label className="block text-sm">
+              Language
+              <select
+                value={language}
+                className="field mt-1"
+                disabled={teaching}
+                onChange={(event) => {
+                  setLanguage(event.target.value as Language);
+                  setExamples([]);
+                }}
+              >
+                <option value="asl">ASL</option>
+                <option value="ksl">KSL</option>
+              </select>
+            </label>
+            <label className="block text-sm">
+              Region or dialect
+              <input value={dialect} onChange={(event) => setDialect(event.target.value)} name="dialect" autoComplete="off" maxLength={60} placeholder="Optional" className="field mt-1" />
+            </label>
+          </div>
+          <div className="mt-4 flex items-center gap-3">
+            <ol aria-hidden className="flex gap-1.5">
+              {Array.from({ length: MAX_EXAMPLES }, (_, i) => (
+                <li key={i} className={`h-4 w-4 border-[1.5px] ${i < examples.length ? "border-ink bg-ink" : i < MIN_EXAMPLES ? "border-ink" : "border-dashed border-line"}`} />
+              ))}
+            </ol>
+            <p role="status" className="text-sm">{examples.length} of {MIN_EXAMPLES} examples, up to {MAX_EXAMPLES}</p>
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <button type="button" className={`key ${enough && name ? "key-go" : ""}`} disabled={!name || !enough || teaching} onClick={save}>Save sign</button>
+            <button type="button" className="key" disabled={teaching || !examples.length} onClick={() => setExamples((previous) => previous.slice(0, -1))}>Undo last</button>
+          </div>
+          {note && <p role="status" className="mt-3 border-l-4 border-ink pl-3">{note}</p>}
+          <p className="mt-3 text-sm text-soft">
+            Start with your hands down, make the sign, then pause.
+            {model.status === "ready"
+              ? " Signs are compared using the trained model."
+              : " With no trained model, signs are compared by hand shape and movement."}
+          </p>
+        </Section>
+
+        <Section title="Your signs" aside={recognizer.signsRead && <span className="text-sm text-soft">{signs.length} in this browser</span>}>
+          {!recognizer.signsRead ? (
+            <SkeletonGroup label="your signs" className="space-y-3"><Skeleton className="h-9" /><Skeleton className="h-9" /></SkeletonGroup>
+          ) : signs.length === 0 ? (
+            <p className="text-soft">None yet. Name a sign, record it three times and save it, or import a pack.</p>
+          ) : (
+            <ul>
+              {signs.map((sign) => (
+                <li key={sign.id} className="flex items-center justify-between gap-3 border-t border-hair py-1.5">
+                  <span className="min-w-0 [overflow-wrap:anywhere]">
+                    <strong>{sign.gloss}</strong>{" "}
+                    <span className="text-sm text-soft">{sign.language.toUpperCase()}{sign.dialect ? `, ${sign.dialect}` : ""}, {sign.examples.length} examples</span>
+                    {outdated(sign.descriptor) && <span className="block text-sm text-caution">Made with another version, so it is not recognized. Record it again.</span>}
+                  </span>
+                  <button type="button" aria-label={`Delete ${sign.gloss}`} className="key key-danger shrink-0 px-2.5" onClick={() => void deleteSign(sign.id).then(refreshSigns)}>
+                    <Trash2 aria-hidden />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <button type="button" className="key" disabled={!signs.length} onClick={() => download("gesturely-sign-pack.json", exportPack(signs))}><Download aria-hidden /> Export pack</button>
+            <button type="button" className="key" onClick={() => fileRef.current?.click()}><Upload aria-hidden /> Import pack</button>
             <input
               ref={fileRef}
               type="file"
@@ -241,15 +270,26 @@ export function TeachSign() {
               }}
             />
           </div>
-        </section>
+        </Section>
 
-        <section className={`${CARD} space-y-3`}>
-          <h2 className="text-sm font-semibold text-zinc-100">When to answer &quot;Unknown&quot;</h2>
-          {slider("minSimilarity", "Minimum similarity", 0.5, 0.99)}
-          {slider("minMargin", "Lead over the next sign", 0, 0.2)}
-          <p className="text-[11px] text-zinc-500">Not calibrated. Raise both if it answers too easily. Also used on the Live page.</p>
-        </section>
+        <Section title="When to answer “Unknown”">
+          <div className="space-y-4">
+            {slider("minSimilarity", "Minimum similarity", "Higher means fewer wrong answers and more “Unknown”.", 0.5, 0.99)}
+            {slider("minMargin", "Lead over the next sign", "Higher means look-alike signs are left unanswered.", 0, 0.2)}
+          </div>
+          <p className="mt-3 text-sm text-soft">Not calibrated. Also used on the Live page.</p>
+        </Section>
       </div>
+
+      {inspecting && (
+        <DataDrawer
+          source={inspected}
+          onClose={() => {
+            setInspecting(false);
+            inspectKey.current?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }
