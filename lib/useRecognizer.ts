@@ -10,9 +10,11 @@ import type { Token } from "./composer";
 import { listSigns } from "./db";
 import { DEMO_WORD_LENGTH, demoLetterAt } from "./demoSigns";
 import { matchToPrediction, type MatchSettings, type TaughtSign } from "./fewShot";
+import { LetterVoter, type VoteConfig, type VoteUpdate } from "./letterVote";
 import { MotionMeter, type Motion } from "./motion";
+import { MotionLetterDetector, STARTS_AS, type MotionLetter } from "./motionLetters";
 import { stageAVector, type Language, type StageBSubset } from "./normalizeLandmarks";
-import { loadOnnxPredictor, type ModelCard, type OnnxPredictor } from "./onnxPredictor";
+import { isExperimental, loadOnnxPredictor, type ModelCard, type OnnxPredictor } from "./onnxPredictor";
 import { UNAVAILABLE, type PredictionResult } from "./predictor";
 import { logEvent } from "./eventLog";
 import { describeSign, matchDescriptions, NO_SIGN, normalizeFor, wordInput, type Features } from "./recognition";
@@ -22,12 +24,16 @@ import type { StageName, TrackerPacket } from "./tracking";
 export type ModelState =
   | { status: "loading"; loadedBytes: number; totalBytes: number }
   | { status: "missing" }
+  /** Trained but not reliable enough to run without being switched on */
+  | { status: "locked" }
   | { status: "error"; message: string }
   | { status: "ready"; card: ModelCard };
 
 const featuresOf = ({ useZ, subset }: ModelCard): Features => ({ useZ, subset: subset as StageBSubset | null });
 const LOADING: ModelState = { status: "loading", loadedBytes: 0, totalBytes: 0 };
-const IDLE: CommitUpdate = { state: "idle", committed: null, progress: 0 };
+const IDLE: CommitUpdate & { votes?: VoteUpdate["votes"] } = { state: "idle", committed: null, progress: 0 };
+/** A still letter typed this long before a stroke began may have been the start of it. */
+const START_MS = 1500;
 const STILL: Motion = { wrist: 0, energy: 0 };
 
 export interface UseRecognizerOptions {
@@ -37,6 +43,8 @@ export interface UseRecognizerOptions {
   matchSettings?: MatchSettings;
   /** Compare signs with the ones taught in this browser. On by default. */
   matchTaught?: boolean;
+  /** Switches on a letter model that missed its precision target, with these settings. Off by default. */
+  letterVote?: VoteConfig | null;
   /** A letter or sign was recognized. In demo mode, the next scripted letter. */
   onToken?: (token: Token) => void;
 }
@@ -51,21 +59,26 @@ export function useRecognizer({
   webgpu = false,
   matchSettings,
   matchTaught = true,
+  letterVote = null,
   onToken,
 }: UseRecognizerOptions) {
   const [model, setModel] = useState<ModelState>(LOADING);
   const [signs, setSigns] = useState<TaughtSign[]>([]);
   const [signsRead, setSignsRead] = useState(false);
   const [result, setResult] = useState<PredictionResult>(UNAVAILABLE);
-  const [commit, setCommit] = useState<CommitUpdate>(IDLE);
+  const [commit, setCommit] = useState(IDLE);
+  /** The last J or Z found by the path rules, until something else is read */
+  const [drawn, setDrawn] = useState<MotionLetter | null>(null);
   const [motion, setMotion] = useState<Motion>(STILL);
   const [segment, setSegment] = useState({ recording: false, frames: 0 });
 
-  const latest = useRef({ language, matchSettings, matchTaught, onToken, signs, stage });
-  latest.current = { language, matchSettings, matchTaught, onToken, signs, stage };
+  const latest = useRef({ language, letterVote, matchSettings, matchTaught, onToken, signs, stage });
+  latest.current = { language, letterVote, matchSettings, matchTaught, onToken, signs, stage };
 
   const predictorRef = useRef<OnnxPredictor | null>(null);
-  const machineRef = useRef<CommitStateMachine | null>(null);
+  const machineRef = useRef<CommitStateMachine | LetterVoter | null>(null);
+  const strokesRef = useRef(new MotionLetterDetector());
+  const typedRef = useRef({ text: "", atMs: -Infinity });
   const cardRef = useRef<ModelCard | null>(null);
   const meterRef = useRef(new MotionMeter());
   const segmenterRef = useRef(new SignSegmenter<TrackerPacket>());
@@ -84,6 +97,9 @@ export function useRecognizer({
   const reset = useCallback(() => {
     machineRef.current?.reset();
     meterRef.current.reset();
+    strokesRef.current.reset();
+    typedRef.current = { text: "", atMs: -Infinity };
+    setDrawn(null);
     segmenterRef.current.reset();
     peakWristRef.current = 0;
     demoIndexRef.current = -1;
@@ -96,6 +112,11 @@ export function useRecognizer({
   // Half-finished letters and signs must not carry over into another language.
   useEffect(reset, [language, reset]);
 
+  const experimental = letterVote !== null && stage === "letters";
+  useEffect(() => {
+    if (letterVote && machineRef.current instanceof LetterVoter) machineRef.current.configure(letterVote);
+  }, [letterVote]);
+
   useEffect(() => {
     let cancelled = false;
     let loaded: OnnxPredictor | null = null;
@@ -103,6 +124,7 @@ export function useRecognizer({
     setModel(LOADING);
     void loadOnnxPredictor(stage, {
       webgpu,
+      experimental,
       onProgress: (loadedBytes, totalBytes) => {
         if (!cancelled) setModel({ status: "loading", loadedBytes, totalBytes });
       },
@@ -111,16 +133,18 @@ export function useRecognizer({
         if (!cancelled) setModel(load);
         if (!cancelled && load.status === "error") logEvent("model", load.message, "error");
         if (!cancelled && load.status === "missing") logEvent("model", `No trained model for ${stage === "letters" ? "letters" : "signs"}`);
+        if (!cancelled && load.status === "locked") logEvent("model", "The letter model is experimental and switched off");
         return;
       }
       if (cancelled) return void load.predictor.dispose();
       loaded = load.predictor;
       predictorRef.current = load.predictor;
       cardRef.current = load.card;
-      machineRef.current = new CommitStateMachine({
-        ...DEFAULT_COMMIT_TIMING,
-        threshold: load.card.threshold,
-      });
+      const { letterVote } = latest.current;
+      machineRef.current =
+        letterVote && stage === "letters" && isExperimental(stage)
+          ? new LetterVoter(letterVote)
+          : new CommitStateMachine({ ...DEFAULT_COMMIT_TIMING, threshold: load.card.threshold });
       setModel({ status: "ready", card: load.card });
       logEvent("model", `Model ${load.card.modelVersion} loaded`);
     });
@@ -131,7 +155,7 @@ export function useRecognizer({
       cardRef.current = null;
       void loaded?.dispose().catch(() => {});
     };
-  }, [reset, stage, webgpu]);
+  }, [reset, stage, webgpu, experimental]);
 
   const fail = useCallback((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
@@ -172,6 +196,8 @@ export function useRecognizer({
         setResult(next);
         setCommit(update);
         if (update.committed) {
+          typedRef.current = { text: update.committed, atMs: frame.timestampMs };
+          setDrawn(null);
           logEvent("model", "A letter was added");
           latest.current.onToken?.({ kind: "letter", text: update.committed, candidates: next.candidates });
         }
@@ -184,6 +210,22 @@ export function useRecognizer({
     },
     [fail]
   );
+
+  /** J and Z, by rule. Only next to the experimental letters, which cannot read them. */
+  const pushStroke = useCallback(({ frame, normalized }: TrackerPacket) => {
+    const voter = machineRef.current;
+    if (!(voter instanceof LetterVoter)) return;
+    const found = strokesRef.current.push(frame, normalized.primaryHandedness);
+    if (!found) return;
+    const start = STARTS_AS[found.letter];
+    const typed = typedRef.current;
+    const early = typed.text === start && typed.atMs > found.startedMs - START_MS;
+    typedRef.current = { text: found.letter, atMs: frame.timestampMs };
+    voter.hold(start, frame.timestampMs);
+    setDrawn(found.letter);
+    logEvent("model", "A J or Z was added by the path rules, not by the model");
+    latest.current.onToken?.({ kind: "letter", text: found.letter, candidates: [], ...(early && { replaces: start }) });
+  }, []);
 
   const recognizeSegment = useCallback(
     async (packets: TrackerPacket[]) => {
@@ -236,14 +278,17 @@ export function useRecognizer({
       }
       const moved = meterRef.current.update(packet.frame);
       setMotion(moved);
-      if (latest.current.stage === "letters") return void pushLetter(packet, moved.wrist);
+      if (latest.current.stage === "letters") {
+        if (latest.current.language === "asl") pushStroke(packet);
+        return void pushLetter(packet, moved.wrist);
+      }
 
       const segmenter = segmenterRef.current;
       const finished = segmenter.push(packet, packet.normalized.handCount > 0, moved);
       setSegment({ recording: segmenter.recording, frames: segmenter.length });
       if (finished?.length) void recognizeSegment(finished);
     },
-    [pushLetter, recognizeSegment]
+    [pushLetter, pushStroke, recognizeSegment]
   );
 
   /** Describes a recording for teaching, with the word model if there is one. */
@@ -269,7 +314,9 @@ export function useRecognizer({
   }, [recognizeSegment]);
 
   return {
-    model, signs, signsRead, refreshSigns, result, commit, motion, segment,
+    model, signs, signsRead, refreshSigns, result, commit, drawn, motion, segment,
+    /** Settings of the experimental letters while they are running */
+    vote: model.status === "ready" && experimental && isExperimental(stage) ? letterVote : null,
     push, reset, describe, startSegment, stopSegment,
   };
 }

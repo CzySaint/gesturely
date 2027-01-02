@@ -14,6 +14,7 @@ export function StatusBadge({ phase, model }: { phase: TrackerPhase; model: Mode
   if (phase === "failed") return <Badge live solid tone="error" icon="warning">Tracking stopped</Badge>;
   if (phase !== "ready") return <Badge live solid tone="off" icon="busy">Starting</Badge>;
   if (model?.status === "missing") return <Badge live solid tone="caution" icon="untrained">Live, model untrained</Badge>;
+  if (model?.status === "locked") return <Badge live solid tone="caution" icon="untrained">Live, letters switched off</Badge>;
   if (model?.status === "error") return <Badge live solid tone="error" icon="warning">Live, model error</Badge>;
   if (model?.status === "loading") return <Badge live solid tone="off" icon="busy">Live, loading model</Badge>;
   return <Badge live solid tone="ready" icon="live">Live</Badge>;
@@ -97,6 +98,13 @@ export function ModelNotice({ model }: { model: ModelState }) {
           Hand tracking works, but there is no trained model to read letters or signs, so nothing is guessed. Signs you
           teach in this browser are recognized now.
         </p>
+      </Notice>
+    );
+  }
+  if (model.status === "locked") {
+    return (
+      <Notice kind="caution" title="Letters are switched off" action={<Link href="/live" className="key">Open Live</Link>}>
+        <p>The letter model is trained but makes too many mistakes to run by default. You can switch it on in Live to test it.</p>
       </Notice>
     );
   }

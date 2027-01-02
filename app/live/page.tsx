@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, Camera, FlipHorizontal2, Square, SwitchCamera } from "lucide-react";
 import { CaptionBand, CaptionExtras, CaptionKeys, SpeakKey, useCaption } from "@/components/Caption";
 import { DataDrawer } from "@/components/inspector/DataDrawer";
+import { ExperimentalLetters } from "@/components/ExperimentalLetters";
 import { LIVE } from "@/components/live";
 import { Reading } from "@/components/Reading";
 import { SignReply } from "@/components/SignReply";
@@ -13,10 +14,12 @@ import { Notice } from "@/components/ui/Notice";
 import { Segmented } from "@/components/ui/Segmented";
 import { Viewfinder } from "@/components/Viewfinder";
 import { publishCaption } from "@/lib/captionChannel";
-import { toText, type Token } from "@/lib/composer";
+import { addToken, toText, type Token } from "@/lib/composer";
 import { DEFAULT_MATCH, loadMatchSettings } from "@/lib/fewShot";
 import type { InspectorSource } from "@/lib/inspector";
+import { DEFAULT_VOTE, loadVote, saveVote, type VoteConfig } from "@/lib/letterVote";
 import type { Language } from "@/lib/normalizeLandmarks";
+import { isExperimental } from "@/lib/onnxPredictor";
 import type { StageName } from "@/lib/tracking";
 import { useGestureTracker, type TrackerMode } from "@/lib/useGestureTracker";
 import { useRecognizer } from "@/lib/useRecognizer";
@@ -32,13 +35,23 @@ export default function LivePage() {
   const [matchTaught, setMatchTaught] = useState(true);
   const [inspecting, setInspecting] = useState(false);
   const [matchSettings, setMatchSettings] = useState(DEFAULT_MATCH);
-  useEffect(() => setMatchSettings(loadMatchSettings()), []);
+  // The switch is never remembered: a model that missed its target starts switched off on every visit.
+  const [tryLetters, setTryLetters] = useState(false);
+  const [vote, setVote] = useState(DEFAULT_VOTE);
+  useEffect(() => {
+    setMatchSettings(loadMatchSettings());
+    setVote(loadVote());
+  }, []);
+  const changeVote = (next: VoteConfig) => {
+    setVote(next);
+    saveVote(next);
+  };
 
   const onToken = useCallback(
-    (token: Token) => setTokens((previous) => [...previous, token].slice(-MAX_TOKENS)),
+    (token: Token) => setTokens((previous) => addToken(previous, token, MAX_TOKENS)),
     []
   );
-  const recognizer = useRecognizer({ stage, language, matchSettings, matchTaught, onToken });
+  const recognizer = useRecognizer({ stage, language, matchSettings, matchTaught, letterVote: tryLetters ? vote : null, onToken });
   const tracker = useGestureTracker({ facingMode: "environment", stage, onPacket: recognizer.push });
   const { trackingState, cameraActive, cameraFacing, packet } = tracker;
   useWakeLock(cameraActive);
@@ -166,13 +179,16 @@ export default function LivePage() {
           </div>
 
           <CaptionKeys caption={caption} />
-          <Reading result={recognizer.result} model={recognizer.model} demoLetter={packet?.demoLetter ?? null} />
+          <Reading result={recognizer.result} model={recognizer.model} demoLetter={packet?.demoLetter ?? null} threshold={recognizer.vote?.threshold} drawn={recognizer.drawn} />
+          {stage === "letters" && !demo && isExperimental("letters") && (
+            <ExperimentalLetters on={tryLetters} settings={vote} onToggle={setTryLetters} onChange={changeVote} />
+          )}
 
           {!demo && (
             <div className="space-y-2 text-sm text-soft">
               <p>
                 {stage === "letters"
-                  ? "Hold each letter still. For a double letter, bounce or slide your hand. J and Z are drawn in the air, so they cannot be read yet."
+                  ? "Hold each letter still. For a double letter, bounce or slide your hand."
                   : "Make one sign, then pause. Keep your head, shoulders and hands in view."}
               </p>
               {stage === "words" && (
@@ -194,7 +210,7 @@ export default function LivePage() {
               <p>Only KSL signs you taught in this browser are recognized. A pack made with fluent KSL signers is planned.</p>
             </Notice>
           ) : (
-            !demo && <ModelNotice model={recognizer.model} />
+            !demo && recognizer.model.status !== "locked" && <ModelNotice model={recognizer.model} />
           )}
 
           <CaptionExtras caption={caption} />

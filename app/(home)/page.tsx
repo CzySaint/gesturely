@@ -15,6 +15,7 @@ interface Result {
   top1: number;
   signers: number;
   classes: number;
+  thresholdReachedTarget: boolean;
 }
 const RESULTS = { letters: metrics.letters as Result | null, words: metrics.words as Result | null };
 
@@ -22,8 +23,13 @@ const RESULTS = { letters: metrics.letters as Result | null, words: metrics.word
 const trained = (result: Result | null) =>
   result ? (
     <>
-      <Badge tone="ready" icon="ok">{percent(result.top1, 1)} right</Badge>
+      {result.thresholdReachedTarget ? (
+        <Badge tone="ready" icon="ok">{percent(result.top1, 1)} right</Badge>
+      ) : (
+        <Badge tone="caution" icon="warning">Experimental, off by default</Badge>
+      )}
       <span className="block text-sm text-soft">
+        {!result.thresholdReachedTarget && `${percent(result.top1, 1)} right on single frames, not reliable enough to type with. `}
         Macro-F1 {percent(result.macroF1, 1)} over {result.classes} classes, on {result.signers} signers the model never saw
       </span>
     </>
@@ -46,7 +52,7 @@ const ABILITIES: { name: string; detail: string; href?: string; status: ReactNod
   },
   {
     name: "Fingerspelled letters",
-    detail: "Every letter except J and Z, which are drawn in the air and need a different model.",
+    detail: "Every letter except J and Z, which are drawn in the air. Live has a rule-based preview of those two.",
     href: "/live",
     status: trained(RESULTS.letters),
   },

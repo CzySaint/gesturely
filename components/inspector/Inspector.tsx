@@ -16,6 +16,7 @@ import {
 } from "@/lib/inspector";
 import { useOutbound, type Outbound } from "@/lib/outbound";
 import { readStorage, readyOffline, type StorageReport } from "@/lib/storageReport";
+import { CandidateBars } from "../Reading";
 import { Badge } from "../ui/Badge";
 import { CopyButton } from "../ui/CopyButton";
 import { DataRows, type Row } from "../ui/Layout";
@@ -113,14 +114,10 @@ function HandsPanel({ snapshot, history, source }: { snapshot: Snapshot; history
 }
 
 function ModelPanel({ snapshot }: { snapshot: Snapshot }) {
-  const { model, candidates, candidateKind, embedding, commit, segment, stage, threshold, inferenceMs } = snapshot;
-  const badge = { unused: ["off", "untrained"], none: ["caution", "untrained"], loading: ["off", "busy"], error: ["error", "warning"], letters: ["ready", "ok"], signs: ["ready", "ok"], taught: ["caution", "warning"] } as const;
+  const { model, candidates, candidateKind, embedding, commit, segment, stage, threshold, inferenceMs, votes } = snapshot;
+  const badge = { unused: ["off", "untrained"], none: ["caution", "untrained"], locked: ["caution", "untrained"], loading: ["off", "busy"], error: ["error", "warning"], letters: ["ready", "ok"], signs: ["ready", "ok"], taught: ["caution", "warning"] } as const;
   const [tone, icon] = badge[model.kind];
   const rows: Row[] = [
-    ...Array.from({ length: 3 }, (_, i): Row => [
-      `Answer ${i + 1}`,
-      candidates[i] ? `${candidates[i].gloss}, ${percent(candidates[i].confidence, 1)} ${candidateKind === "similarity" ? "similar" : ""}` : NONE,
-    ]),
     ["Time to answer", formatMs(inferenceMs)],
     ["Embedding", embedding ? `${embedding.size} values, L2 norm ${embedding.norm.toFixed(3)}` : NONE],
     ["Confidence needed", threshold === null ? NONE : percent(threshold, 1)],
@@ -128,13 +125,22 @@ function ModelPanel({ snapshot }: { snapshot: Snapshot }) {
       ? ([
           ["Letter state", commit ? `${commit.phase}${commit.phase === "Holding" ? ` ${percent(commit.progress)}` : ""}` : NONE],
           ["Double-letter guard", commit?.guard ?? NONE],
+          ...(votes ? [["Recent votes", `${votes.cast.map((vote) => vote ?? "–").join(" ") || NONE} (${votes.needed} of ${votes.window} must agree)`] as Row] : []),
         ] as Row[])
       : ([["Sign buffer", segment ? `${segment.frames} frames, ${segment.recording ? "recording" : "waiting for movement"}` : NONE]] as Row[])),
   ];
   return (
     <Panel title="Recognition">
       <p className="pb-1.5"><Badge tone={tone} icon={icon}>{model.label}</Badge></p>
-      {model.kind === "loading" ? <SkeletonGroup label="the model"><SkeletonRows rows={rows.length} /></SkeletonGroup> : <DataRows rows={rows} />}
+      {model.kind === "loading" ? <SkeletonGroup label="the model"><SkeletonRows rows={rows.length + 3} /></SkeletonGroup> : (
+        <>
+          <div className="border-t border-hair py-2">
+            <CandidateBars result={{ candidates, source: candidateKind === "similarity" ? "few-shot-local" : "onnx-local" }} threshold={votes ? threshold ?? undefined : undefined} />
+            {votes && <p className="mt-1 text-xs text-soft">The line marks the confidence a frame needs to vote. _ means no letter.</p>}
+          </div>
+          <DataRows rows={rows} />
+        </>
+      )}
     </Panel>
   );
 }

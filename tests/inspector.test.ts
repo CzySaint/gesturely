@@ -15,6 +15,7 @@ import { hand, packet } from "./helpers";
 const source = (change: Partial<InspectorSource["tracker"]> = {}): InspectorSource => ({
   tracker: { phase: "off", stage: "letters", packet: null, telemetry: EMPTY_TELEMETRY, mode: "live", ...change },
   recognizer: {
+    vote: null,
     model: { status: "missing" },
     result: UNAVAILABLE,
     commit: { state: "idle", committed: null, progress: 0 },

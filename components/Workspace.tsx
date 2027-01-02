@@ -15,7 +15,7 @@ import { PAGE, PageHeader, Section } from "@/components/ui/Layout";
 import { Segmented } from "@/components/ui/Segmented";
 import { Viewfinder } from "@/components/Viewfinder";
 import { WORK } from "@/components/work";
-import type { Token } from "@/lib/composer";
+import { addToken, type Token } from "@/lib/composer";
 import type { Experiment } from "@/lib/experiments";
 import type { InspectorSource } from "@/lib/inspector";
 import type { StageName } from "@/lib/tracking";
@@ -35,7 +35,7 @@ export function Workspace({ experiments }: { experiments: Experiment[] }) {
   const [webgpu, setWebgpu] = useState(false);
   const [size, setSize] = useState<keyof typeof SIZES>("full");
   const [tokens, setTokens] = useState<Token[]>([]);
-  const onToken = useCallback((token: Token) => setTokens((t) => [...t, token].slice(-60)), []);
+  const onToken = useCallback((token: Token) => setTokens((t) => addToken(t, token, 60)), []);
   const recognizer = useRecognizer({ stage, webgpu, onToken });
   const tracker = useGestureTracker({ stage, maxWidth: SIZES[size], onPacket: recognizer.push });
   const { packet, trackingState, cameraActive } = tracker;

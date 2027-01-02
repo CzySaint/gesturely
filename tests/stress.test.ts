@@ -306,7 +306,7 @@ describe("logs and reports", () => {
     expect(benchmarkSchema.safeParse(result).success).toBe(true);
     expect(benchmarkSchema.safeParse({ ...result, accuracy: 0.98 }).success).toBe(false);
     expect(report({ letters: null, words: null, deviceBenchmarks: [result] })).toContain("| Chrome 140, Mac OS X | letters | blank frames |");
-    expect(report(JSON.parse(readFileSync("config/metrics.json", "utf8")))).toContain("Not trained yet");
+    expect(report({ letters: null, words: null, deviceBenchmarks: [] })).toContain("Not trained yet");
   });
 });
 

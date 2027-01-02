@@ -9,7 +9,7 @@ import { HEADERS } from "@/components/headers";
 import { PAGE, PageHeader } from "@/components/ui/Layout";
 import { Skeleton, SkeletonGroup } from "@/components/ui/Skeleton";
 import { Viewfinder } from "@/components/Viewfinder";
-import { toText, type Token } from "@/lib/composer";
+import { addToken, toText, type Token } from "@/lib/composer";
 import { formatFps, formatMs, NONE, percent } from "@/lib/format";
 import { useHealth } from "@/lib/health";
 import { useGestureTracker, type TrackerMode } from "@/lib/useGestureTracker";
@@ -39,7 +39,7 @@ function useNarrow() {
 export default function SystemFlowPage() {
   const narrow = useNarrow();
   const [tokens, setTokens] = useState<Token[]>([]);
-  const onToken = useCallback((token: Token) => setTokens((t) => [...t, token].slice(-24)), []);
+  const onToken = useCallback((token: Token) => setTokens((t) => addToken(t, token, 24)), []);
   const recognizer = useRecognizer({ stage: "letters", onToken });
   const tracker = useGestureTracker({ onPacket: recognizer.push });
   const { trackingState, cameraActive, telemetry, packet } = tracker;
@@ -52,7 +52,7 @@ export default function SystemFlowPage() {
 
   const steps = useMemo<Step[]>(() => {
     const seen: Step["tag"] = demo ? "Simulated" : tracking ? "Active" : "Idle";
-    const recognizing: Step["tag"] = !modelReady ? "Untrained" : demo ? "Idle" : tracking ? "Active" : "Ready";
+    const recognizing: Step["tag"] = model.status === "locked" ? "Idle" : !modelReady ? "Untrained" : demo ? "Idle" : tracking ? "Active" : "Ready";
     return [
       {
         id: "camera",
@@ -78,7 +78,7 @@ export default function SystemFlowPage() {
       {
         id: "recognize",
         title: "Recognizer",
-        metric: modelReady ? `${result.candidates[0]?.gloss ?? "No answer"}, ${formatMs(result.latencyMs || null)}` : `${signs.length} taught signs`,
+        metric: modelReady ? `${result.candidates[0]?.gloss ?? "No answer"}, ${formatMs(result.latencyMs || null)}` : model.status === "locked" ? "Experimental, switched off" : `${signs.length} taught signs`,
         detail: "Runs trained models here. Signs you taught are compared with examples.",
         tag: recognizing,
       },
@@ -104,7 +104,7 @@ export default function SystemFlowPage() {
         tag: text ? seen : "Idle",
       },
     ];
-  }, [commit, demo, health, modelReady, packet, result, signs, status, telemetry, text, tracking]);
+  }, [commit, demo, health, model.status, modelReady, packet, result, signs, status, telemetry, text, tracking]);
 
   const changeMode = (next: TrackerMode) => {
     setTokens([]);

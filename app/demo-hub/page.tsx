@@ -12,6 +12,7 @@ import { PAGE, PageHeader, Section } from "@/components/ui/Layout";
 import { Notice } from "@/components/ui/Notice";
 import { Skeleton, SkeletonGroup } from "@/components/ui/Skeleton";
 import metrics from "@/config/metrics.json";
+import { isExperimental } from "@/lib/onnxPredictor";
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "").replace(/\/$/, "");
 
@@ -83,8 +84,8 @@ export default function DemoHubPage() {
                     <h3 className="text-2xl">{say}</h3>
                     <p className="mt-1.5 max-w-prose">{steps}</p>
                     <p className="mt-1 max-w-prose text-soft">{expect}</p>
-                    {needsLetters && !metrics.letters && (
-                      <p className="mt-2"><Badge tone="caution" icon="untrained">Not possible yet: the letter model is not trained</Badge></p>
+                    {needsLetters && (!metrics.letters || isExperimental("letters")) && (
+                      <p className="mt-2"><Badge tone="caution" icon="untrained">{metrics.letters ? "Needs Experimental letters switched on in Live, and will make mistakes" : "Not possible yet: the letter model is not trained"}</Badge></p>
                     )}
                   </div>
                 </li>

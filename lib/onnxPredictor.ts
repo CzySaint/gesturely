@@ -38,9 +38,18 @@ export type ModelCard = z.infer<typeof modelCardSchema>;
 export type ModelLoad =
   | { status: "ready"; predictor: OnnxPredictor; card: ModelCard }
   | { status: "missing" }
+  /** Trained, but not reliable enough to run unless someone switches it on */
+  | { status: "locked" }
   | { status: "error"; message: string };
 
 type Ort = typeof import("onnxruntime-web");
+
+/**
+ * True for a model whose training run found no confidence at which it is as precise as the export
+ * asks for. It may only run when someone switches it on, and must be labelled as experimental.
+ */
+export const isExperimental = (stage: StageName): boolean =>
+  (metrics[stage] as { thresholdReachedTarget?: boolean } | null)?.thresholdReachedTarget === false;
 
 /**
  * Loads a trained model, or reports honestly that there is none.
@@ -49,10 +58,11 @@ type Ort = typeof import("onnxruntime-web");
  */
 export async function loadOnnxPredictor(
   stage: StageName,
-  options: { onProgress?: ProgressCallback; webgpu?: boolean } = {}
+  options: { onProgress?: ProgressCallback; webgpu?: boolean; experimental?: boolean } = {}
 ): Promise<ModelLoad> {
   // ml/export_onnx.py installs a model and its test results together.
   if (!metrics[stage]) return { status: "missing" };
+  if (isExperimental(stage) && !options.experimental) return { status: "locked" };
   let card: ModelCard | null = null;
   try {
     for (const url of recognizerUrls(`${stage}.card.json`)) {

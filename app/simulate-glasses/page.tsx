@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/Badge";
 import { PAGE, PageHeader, Section } from "@/components/ui/Layout";
 import { Segmented } from "@/components/ui/Segmented";
 import { onCaption } from "@/lib/captionChannel";
-import { toText, type Token } from "@/lib/composer";
+import { addToken, toText, type Token } from "@/lib/composer";
 import { percent } from "@/lib/format";
 import { useGestureTracker } from "@/lib/useGestureTracker";
 import { useRecognizer } from "@/lib/useRecognizer";
@@ -21,7 +21,7 @@ export default function SimulateGlassesPage() {
   const [flipped, setFlipped] = useState(true);
   const [tokens, setTokens] = useState<Token[]>([]);
   const [fromLive, setFromLive] = useState("");
-  const onToken = useCallback((token: Token) => setTokens((t) => [...t, token].slice(-18)), []);
+  const onToken = useCallback((token: Token) => setTokens((t) => addToken(t, token, 18)), []);
   const recognizer = useRecognizer({ stage: "letters", onToken });
   const tracker = useGestureTracker({ onPacket: recognizer.push });
   const { cameraActive, cameraStarting, packet, phase, problem } = tracker;

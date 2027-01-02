@@ -16,7 +16,7 @@ import type { Recognizer } from "./useRecognizer";
 export interface InspectorSource {
   tracker: Pick<GestureTracker, "phase" | "stage" | "packet" | "telemetry" | "mode">;
   /** null on pages that only record */
-  recognizer: Pick<Recognizer, "model" | "result" | "commit" | "segment"> | null;
+  recognizer: Pick<Recognizer, "model" | "result" | "commit" | "segment" | "vote"> | null;
   motion: Motion;
   words: Word[];
   language: Language;
@@ -52,7 +52,7 @@ export interface Snapshot {
   body: { name: string; filled: number; of: number } | null;
   signals: Signals;
   motionLimit: { value: number; meaning: string };
-  model: { kind: "unused" | "none" | "loading" | "error" | "letters" | "signs" | "taught"; label: string };
+  model: { kind: "unused" | "none" | "locked" | "loading" | "error" | "letters" | "signs" | "taught"; label: string };
   candidates: PredictionCandidate[];
   /** Similarities from taught signs are not probabilities. */
   candidateKind: "confidence" | "similarity";
@@ -60,6 +60,8 @@ export interface Snapshot {
   embedding: { size: number; norm: number } | null;
   threshold: number | null;
   commit: { phase: string; progress: number; guard: string } | null;
+  /** Experimental letters only: the recent frame votes and how many must agree */
+  votes: { cast: (string | null)[]; needed: number; window: number } | null;
   segment: { recording: boolean; frames: number } | null;
 }
 
@@ -150,6 +152,8 @@ export function takeSnapshot({ tracker, recognizer, motion }: InspectorSource): 
         ? { kind: letters ? "letters" : "signs", label: `${letters ? "Stage A, letters" : "Stage B, signs"}: ${model.card.modelVersion}` }
         : model.status === "missing"
           ? { kind: "none", label: "No ONNX model loaded" }
+          : model.status === "locked"
+            ? { kind: "locked", label: "Experimental, switched off" }
           : model.status === "loading"
             ? { kind: "loading", label: "Loading" }
             : model.status === "unused"
@@ -159,7 +163,8 @@ export function takeSnapshot({ tracker, recognizer, motion }: InspectorSource): 
     candidateKind: taught ? "similarity" : "confidence",
     inferenceMs: result.latencyMs || null,
     embedding: result.embedding ? { size: result.embedding.length, norm: Math.hypot(...result.embedding) } : null,
-    threshold: ready ? model.card.threshold : null,
+    threshold: ready ? (recognizer?.vote?.threshold ?? model.card.threshold) : null,
+    votes: recognizer?.vote && live ? { cast: recognizer.commit.votes ?? [], needed: recognizer.vote.needed, window: recognizer.vote.window } : null,
     commit:
       recognizer && ready && letters && live
         ? {

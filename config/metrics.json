@@ -1,7 +1,42 @@
 {
   "note": "Do not edit by hand. ml/export_onnx.py writes letters and words from a real evaluation, and scripts/benchmark_report.mjs adds deviceBenchmarks. null or empty means there is no result yet.",
   "updatedAt": "2027-01-01T17:46:51Z",
-  "letters": null,
+  "letters": {
+    "modelVersion": "asl-letters-mlp-128x128-b813a6a6",
+    "labelSource": "ctc-forced-alignment",
+    "classes": 25,
+    "samples": 11933,
+    "signers": 15,
+    "trainingSigners": 79,
+    "top1": 0.7885695131148914,
+    "top3": 0.8918964216877566,
+    "macroF1": 0.7356135751174481,
+    "worstClass": "Q",
+    "worstClassF1": 0.0,
+    "signerSpread": 0.4663001526097677,
+    "byActiveHand": {
+      "Left": {
+        "samples": 1830,
+        "top1": 0.7633879781420765
+      },
+      "Right": {
+        "samples": 10103,
+        "top1": 0.792437889735722
+      }
+    },
+    "baseline": {
+      "top1": 0.6754378613927763,
+      "top3": 0.8344087823682226,
+      "macroF1": 0.5202863625122964
+    },
+    "calibrationError": 0.017580571275419524,
+    "thresholdReachedTarget": false,
+    "acceptedShare": 0.0010894159054722198,
+    "acceptedPrecision": 1.0,
+    "onnxBytes": 149601,
+    "cpuMs": 0.108,
+    "benchmarkMachine": "Linux x86_64, 1 thread"
+  },
   "words": {
     "modelVersion": "asl-words-squeezeformer-lite-bdcb24fc",
     "labelSource": "dataset",
