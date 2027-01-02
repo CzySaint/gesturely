@@ -1,7 +1,42 @@
 {
   "note": "Do not edit by hand. ml/export_onnx.py writes letters and words from a real evaluation, and scripts/benchmark_report.mjs adds deviceBenchmarks. null or empty means there is no result yet.",
-  "updatedAt": null,
+  "updatedAt": "2027-01-01T17:46:51Z",
   "letters": null,
-  "words": null,
+  "words": {
+    "modelVersion": "asl-words-squeezeformer-lite-bdcb24fc",
+    "labelSource": "dataset",
+    "classes": 39,
+    "samples": 2687,
+    "signers": 4,
+    "trainingSigners": 17,
+    "top1": 0.8537402307406029,
+    "top3": 0.9147748418310383,
+    "macroF1": 0.8617458522299708,
+    "worstClass": "HOME",
+    "worstClassF1": 0.5347985347985348,
+    "signerSpread": 0.37968102673536763,
+    "byActiveHand": {
+      "Left": {
+        "samples": 1314,
+        "top1": 0.8706240487062404
+      },
+      "Right": {
+        "samples": 1373,
+        "top1": 0.8361252731245448
+      }
+    },
+    "baseline": {
+      "top1": 0.6966877558615556,
+      "top3": 0.8448083364346856,
+      "macroF1": 0.6841008375856255
+    },
+    "calibrationError": 0.03738786370549276,
+    "thresholdReachedTarget": true,
+    "acceptedShare": 0.8369929289170078,
+    "acceptedPrecision": 0.9404179635393508,
+    "onnxBytes": 1765329,
+    "cpuMs": 1.877,
+    "benchmarkMachine": "Linux x86_64, 1 thread"
+  },
   "deviceBenchmarks": []
 }

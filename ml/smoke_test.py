@@ -233,7 +233,7 @@ def main() -> None:
         assert {"features", "motion", "model", "recipe", "pretrained"} <= {t["kind"] for t in trials}
         assert all(needed <= set(t) for t in trials if t["kind"] != "baseline")
         assert {t["trainingData"] for t in trials} == {"synthetic-smoke-test"}
-        assert json.loads((app / "config" / "metrics.json").read_text())["words"] is None
+        assert (app / "config" / "metrics.json").read_bytes() == before[0], "a synthetic run changed the scores"
 
     assert before == [p.read_bytes() for p in protected], "the smoke test changed app files"
     step(f"PASS: {len(trials)} trials logged, app untouched. Scores above are from random data and mean nothing")
