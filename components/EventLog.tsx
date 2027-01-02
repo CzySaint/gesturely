@@ -30,7 +30,7 @@ export function EventLog() {
           type="button"
           className="key"
           disabled={!shown.length}
-          onClick={() => download("gesturely-events.json", JSON.stringify(shown, null, 2))}
+          onClick={() => download("gesturely-events.json", [JSON.stringify(shown, null, 2)])}
         >
           <Download aria-hidden /> Export JSON
         </button>

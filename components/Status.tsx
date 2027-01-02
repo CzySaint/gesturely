@@ -4,6 +4,7 @@ import { formatBytes } from "@/lib/format";
 import type { TrackerTelemetry } from "@/lib/tracking";
 import type { TrackerPhase } from "@/lib/useGestureTracker";
 import type { ModelState } from "@/lib/useRecognizer";
+import { Bar } from "./ui/Bar";
 import { Badge } from "./ui/Badge";
 import { Notice } from "./ui/Notice";
 
@@ -56,9 +57,7 @@ export function DownloadBar({ loaded, total }: { loaded: number; total: number }
   return (
     <div className="mt-3">
       {known ? (
-        <div role="progressbar" aria-label="Download" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share * 100)} className="h-1.5 bg-hair">
-          <div className="h-full origin-left bg-ink" style={{ transform: `scaleX(${share})` }} />
-        </div>
+        <Bar label="Download" share={share} />
       ) : (
         <div aria-hidden className="skeleton h-1.5" />
       )}

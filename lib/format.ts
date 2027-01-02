@@ -9,6 +9,7 @@ export const formatMs = (value: number | null) => unit(value, "ms", value !== nu
 export const percent = (value: number, digits = 0) => `${(value * 100).toFixed(digits)}%`;
 
 export function formatBytes(bytes: number): string {
+  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
   if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
   return bytes >= 1000 ? `${Math.round(bytes / 1000)} kB` : `${bytes} bytes`;
 }
@@ -23,8 +24,8 @@ export function aspectLabel(width: number, height: number): string {
   return w <= 32 && h <= 32 ? `${w}:${h}` : `${(width / height).toFixed(2)}:1`;
 }
 
-export function download(name: string, text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+export function download(name: string, content: BlobPart[], type = "application/json"): void {
+  const url = URL.createObjectURL(new Blob(content, { type }));
   const link = document.createElement("a");
   link.href = url;
   link.download = name;

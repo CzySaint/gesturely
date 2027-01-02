@@ -4,6 +4,18 @@ export const HEADERS = {
     title: "Record signs",
     intro: "Collect signing to train on, with the signer’s consent. Only points are saved, never video.",
   },
+  contribute: {
+    title: "Contribute signs",
+    intro: "Record short clips that help Gesturely learn. Unlike the rest of the app, this page sends video, and only after you agree.",
+  },
+  withdraw: {
+    title: "Withdraw your contribution",
+    intro: "End your consent and delete your videos and points. You do not have to give a reason.",
+  },
+  review: {
+    title: "Review clips",
+    intro: "Check each contribution before it can be used. Every opened video and every decision is logged.",
+  },
   teach: {
     title: "Teach it a sign",
     intro: "Show a sign three times and this browser will recognize it. Nothing leaves the device.",

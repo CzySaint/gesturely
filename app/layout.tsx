@@ -11,7 +11,7 @@ export const metadata: Metadata = {
     template: "%s | Gesturely",
   },
   description:
-    "A prototype that reads American Sign Language in the browser and shows it as captions. Video stays on the device. A Kenyan Sign Language pack is planned.",
+    "A prototype that reads American Sign Language in the browser and shows it as captions. Your camera picture stays on the device unless you choose to contribute clips. A Kenyan Sign Language pack is planned.",
 };
 
 export const viewport: Viewport = {

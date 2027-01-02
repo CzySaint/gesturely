@@ -1,3 +1,4 @@
+import { CONSENT, REVIEW } from "./contribute/layout";
 import { DEMO } from "./demo";
 import { FLOW } from "./flow";
 import { GLASSES } from "./glasses";
@@ -117,6 +118,61 @@ export function RecordSkeleton() {
         </div>
       </SkeletonGroup>
     </main>
+  );
+}
+
+/** Also shown while the page asks the server whether this browser has contributed before. */
+export function ContributeBody() {
+  return (
+    <SkeletonGroup label="the contribution notice" className={CONSENT.grid}>
+      <div className={CONSENT.notice}>
+        <Skeleton className="h-20 w-full" />
+        {Array.from({ length: 4 }, (_, i) => <Block key={i} rows={4} />)}
+      </div>
+      <div className={CONSENT.form}><Block rows={2} /><Block rows={6} /><Key /></div>
+    </SkeletonGroup>
+  );
+}
+
+export function ContributeSkeleton() {
+  return (
+    <main className={PAGE}>
+      <PageHeader {...HEADERS.contribute} />
+      <ContributeBody />
+    </main>
+  );
+}
+
+export function WithdrawSkeleton() {
+  return (
+    <main className={PAGE}>
+      <PageHeader {...HEADERS.withdraw} />
+      <SkeletonGroup label="the withdrawal form" className="grid max-w-5xl gap-x-12 gap-y-9 pb-16 lg:grid-cols-2">
+        <div className="min-w-0"><Block rows={2} /><Key className="mt-3 w-full" /></div>
+        <Block rows={5} />
+      </SkeletonGroup>
+    </main>
+  );
+}
+
+export function ReviewSkeleton() {
+  return (
+    <main className={PAGE}>
+      <PageHeader {...HEADERS.review} />
+      <ReviewBody />
+    </main>
+  );
+}
+
+export function ReviewBody() {
+  return (
+    <SkeletonGroup label="the clips to review" className={REVIEW.grid}>
+      <div className={REVIEW.list}><Block rows={9} /></div>
+      <div className={REVIEW.desk}>
+        <div className={REVIEW.panes}><Picture className="aspect-[4/3]" /><Picture className="aspect-[4/3]" /></div>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{Array.from({ length: 4 }, (_, i) => <Key key={i} />)}</div>
+      </div>
+    </SkeletonGroup>
   );
 }
 

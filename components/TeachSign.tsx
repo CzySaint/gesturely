@@ -256,7 +256,7 @@ export function TeachSign() {
             </ul>
           )}
           <div className="mt-3 grid grid-cols-2 gap-2">
-            <button type="button" className="key" disabled={!signs.length} onClick={() => download("gesturely-sign-pack.json", exportPack(signs))}><Download aria-hidden /> Export pack</button>
+            <button type="button" className="key" disabled={!signs.length} onClick={() => download("gesturely-sign-pack.json", [exportPack(signs)])}><Download aria-hidden /> Export pack</button>
             <button type="button" className="key" onClick={() => fileRef.current?.click()}><Upload aria-hidden /> Import pack</button>
             <input
               ref={fileRef}

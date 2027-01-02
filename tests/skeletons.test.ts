@@ -9,8 +9,8 @@ const pages = Object.entries(screens) as [string, ComponentType][];
 const text = (html: string) => html.replace(/<[^>]+>/g, " ");
 
 describe("loading screens", () => {
-  it("exist for all seven pages", () => {
-    expect(pages.filter(([name]) => name !== "InspectorSkeleton")).toHaveLength(7);
+  it("exist for all ten pages", () => {
+    expect(pages.filter(([name]) => /Skeleton$/.test(name) && name !== "InspectorSkeleton")).toHaveLength(10);
   });
 
   it.each(pages)("%s is announced once and hides its bars", (_, Screen) => {

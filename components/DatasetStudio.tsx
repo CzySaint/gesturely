@@ -14,6 +14,7 @@ import { Viewfinder } from "@/components/Viewfinder";
 import { clearTakes, listTakes, saveTake } from "@/lib/db";
 import { download } from "@/lib/format";
 import type { InspectorSource } from "@/lib/inspector";
+import { framingHint } from "@/lib/framing";
 import { MotionMeter } from "@/lib/motion";
 import { BACKGROUNDS, buildTake, exportTakes, LIGHTING, type SignerMetadata, type Take } from "@/lib/take";
 import type { TrackerPacket } from "@/lib/tracking";
@@ -32,25 +33,6 @@ const INITIAL: SignerMetadata = {
   skinToneSelfReport: null,
 };
 const SIGNER_ID = /^[A-Za-z0-9_-]{2,24}$/;
-const LEFT_SHOULDER = 11;
-const RIGHT_SHOULDER = 12;
-
-/** Tells the signer what to fix, from what the tracker can see right now. */
-function framingHint(packet: TrackerPacket | null, words: boolean): string {
-  if (!packet) return "Waiting for tracking";
-  const { hands, pose } = packet.frame;
-  if (words) {
-    const visible = [LEFT_SHOULDER, RIGHT_SHOULDER].every((i) => {
-      const point = pose?.[i];
-      return point && point.x > 0.02 && point.x < 0.98 && point.y < 0.98;
-    });
-    if (!visible) return "Move back until both shoulders are in the box";
-  }
-  if (hands.length === 0) return "Show your hand";
-  const cut = hands.some(({ landmarks }) => landmarks.some(({ x, y }) => x < 0 || x > 1 || y < 0 || y > 1));
-  return cut ? "Keep your whole hand in the frame" : "Good framing";
-}
-
 function Choice<T extends string>({ label, value, options, onChange }: {
   label: string;
   value: T;
@@ -161,7 +143,7 @@ export function DatasetStudio() {
   const save = () => {
     if (!takes) return;
     try {
-      download(`gesturely-${takes.length}-recordings.json`, exportTakes(takes));
+      download(`gesturely-${takes.length}-recordings.json`, [exportTakes(takes)]);
       setNote(null);
     } catch (error) {
       setNote(error instanceof Error ? error.message : "Export failed.");

@@ -16,9 +16,9 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-/** Only this site's own files, and never translation or speech requests. */
+/** Only this site's own files, and never answers of the server or the reviewer's page. */
 function cacheable(url) {
-  return url.origin === location.origin && !url.pathname.startsWith("/api/") && url.pathname !== "/sw.js";
+  return url.origin === location.origin && !/^\/(api|review)(\/|$)/.test(url.pathname) && url.pathname !== "/sw.js";
 }
 const cacheFor = (url) => (url.pathname.startsWith("/vendor/") ? ASSETS : PAGES);
 

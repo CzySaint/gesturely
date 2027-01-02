@@ -10,6 +10,7 @@ const ITEMS = [
   { href: "/", label: "Overview" },
   { href: "/live", label: "Live" },
   { href: "/record", label: "Record" },
+  { href: "/contribute", label: "Contribute" },
   { href: "/demo-hub", label: "Demo" },
   { href: "/simulate-glasses", label: "Glasses" },
   { href: "/system-flow", label: "Pipeline" },
