@@ -149,6 +149,9 @@ def prepare_words(args) -> Dataset:
         workers.shutdown()
 
     for take, frames in read_takes(args, tracker="words"):
+        if take.get("category") in ("letter", "fingerspell_phrase"):
+            skipped["fingerspelling, not a word"] += 1
+            continue
         outputs = [f for f in frames if f["holistic"] is not None and any(f["slotPresent"])]
         if len(outputs) < args.min_frames:
             skipped["take without body tracking"] += 1
