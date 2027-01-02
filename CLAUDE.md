@@ -17,7 +17,15 @@ ASL-first sign translation prototype. Do not claim KSL translation in the UI; th
 
 ## Privacy
 - `/api/translate` accepts only glosses from `config/prompts`, `config/public-words.json` and `CUSTOM-n` placeholders. `/api/tts` accepts only sentences made of those words. Never add health words or names to `public-words.json`. Health words, spelled words and taught signs must not reach either one (`isPublic` in `lib/translate.ts`).
-- Never upload video. Never commit recordings, datasets or model weights.
+- Never upload video, with one exception: `/contribute`, after the consent recorded there, straight to the private bucket. Never commit recordings, datasets or model weights.
+
+## Contribution portal (`/contribute`, `/review`)
+- Setup and legal checklist: `docs/STORAGE_SETUP.md`. All rules live in `lib/portal/service.ts`, shared limits in `lib/contribute/contract.ts`.
+- Nothing is sent without 18+, the three separate agreements and the current notice. Changing `lib/contribute/terms.ts` needs a new `TERMS_VERSION`. Do not describe the notice as legally checked.
+- `consent_records` and `audit_log` are append-only (database triggers). Never store IP addresses, names or withdrawal codes; only hashes.
+- Every `/api/review` route starts with `requireReviewer`. The bucket is never public: uploads and views use short-lived signed addresses.
+- Exports leave out everyone who withdrew, and hold `signer_hash` only.
+- Schema changes are new files in `db/`, never edits of one that was applied.
 
 ## Checks
 `npm run typecheck`, `npm run lint`, `npm test`, `npm run parity`, `npm run build`. After changing `ml/` or `config/`, also run `python3 ml/smoke_test.py` (needs `ml/requirements.txt`) and `python3 ml/kaggle/build_notebook.py`.

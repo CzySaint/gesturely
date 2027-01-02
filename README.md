@@ -16,7 +16,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:3000. Nothing needs to be configured; `.env.example` lists the optional online services.
+Open http://localhost:3000. Nothing needs to be configured; `.env.example` lists the optional online services. How to open `/contribute` to volunteers, and what to settle first, is in [docs/STORAGE_SETUP.md](docs/STORAGE_SETUP.md).
 
 ## Pages
 
@@ -24,6 +24,8 @@ Open http://localhost:3000. Nothing needs to be configured; `.env.example` lists
 | --- | --- |
 | `/live` | Letters or whole signs to text and speech, and typed or spoken replies shown in sign |
 | `/record` | Record consented signing as landmarks, or teach the app your own sign |
+| `/contribute` | Volunteers record clips for training, after a notice and consent. `/contribute/withdraw` deletes them again |
+| `/review` | Reviewers only: check clips, then export the approved ones for training |
 | `/workspace` | The live data inspector, event log, parity check, device benchmark, and a viewer for training result files |
 | `/system-flow` | What each step is doing now |
 | `/simulate-glasses` | A concept view of captions in glasses, fed by the real translator. No hardware exists |
@@ -43,7 +45,7 @@ Demo mode plays a cartoon hand spelling HELLO. It is labelled as a simulation ev
 
 ## Privacy
 
-- Video never leaves the browser and is never saved. Recordings are landmark points, kept in the browser until you export them. They still show how a person moves, so treat them as personal data.
+- Video never leaves the browser and is never saved, except on `/contribute`, where volunteers choose to send clips after reading a notice and agreeing. Everywhere else, recordings are landmark points, kept in the browser until you export them. They still show how a person moves, so treat them as personal data.
 - **Polish online** is optional and off until pressed. It sends only common sign names to Gemini's free tier, which Google may use to improve its products. Spelled words, taught signs and health words are replaced with placeholders first, and the server refuses anything else.
 - The optional cloud voice speaks only sentences made of common signs. Anything else, such as a spelled word, taught sign or health word, uses the device voice. The allowed words are in `config/public-words.json` and `config/prompts`.
 - Browser voice input may send audio to a cloud service. Typing does not.
