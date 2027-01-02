@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -29,6 +30,9 @@ from common import ROOT, load_dataset, split_signers
 from models import LETTER_MODELS, WORD_MODELS, build_model
 from normalize import CONFIG, resample_indices
 from train import load_run
+
+sys.path.insert(0, str(ROOT / "ml" / "kaggle"))
+import train_fingerspelling_v2 as v2
 
 rng = np.random.default_rng(0)
 GROUPS = {"face": 468, "left_hand": 21, "pose": 33, "right_hand": 21}
@@ -91,6 +95,56 @@ def fake_fingerspelling(root: Path) -> None:
     pd.concat(parts).to_parquet(root / "train_landmarks" / "1.parquet")
     pd.DataFrame(rows).to_csv(root / "train.csv", index=False)
     (root / "character_to_prediction_index.json").write_text(json.dumps({c: i for i, c in enumerate(" 0123456789abcdefghijklmnopqrstuvwxyz")}))
+
+
+def fake_contributions(path: Path) -> None:
+    """Approved clips as /review exports them: one take per line, raw points only."""
+    with path.open("w") as out:
+        for signer in range(SIGNERS):
+            for label in ("A", "J", "Z", "_"):
+                frames = []
+                for t, hand in enumerate(rigid_hands(12, 1.0)):
+                    frames.append({"frameIndex": t, "timestampMs": t * 33, "source": "test-fixture", "width": 640, "height": 480,
+                                   "hands": [{"handedness": "Right", "score": 0.9, "landmarks": hand.tolist()}],
+                                   "pose": (0.5 + rng.normal(size=(33, 3)) * 0.1).tolist(),
+                                   "face": (0.5 + rng.normal(size=(478, 3)) * 0.1).tolist()})
+                out.write(json.dumps({"schemaVersion": CONFIG["schemaVersion"], "normalizerVersion": CONFIG["normalizerVersion"],
+                                      "tracker": "words", "language": "asl", "label": label, "source": "test-fixture",
+                                      "metadata": {"consentGiven": True, "signerId": f"contributor-{signer}"},
+                                      "frameCount": len(frames), "frames": frames}) + "\n")
+
+
+def check_v2(tmp: Path) -> None:
+    config = v2.V2Config()
+    near = np.random.default_rng(1)
+    assert v2.steps_needed("aab") == 4 and v2.output_steps(7) == 4
+    clip = np.arange(40, dtype=np.float32)[:, None, None] * np.ones((1, 118, 2), np.float32)
+    for _ in range(50):
+        x, text = v2.cut_phrases((clip, "abcdef"), (-clip, "uvwxyz"), 384, near)
+        assert set(text) <= set("abcdefuvwxyz") and v2.output_steps(len(x)) >= v2.steps_needed(text)
+        assert len(v2.stretch(clip, 0.3, 45, near)) <= 45
+    learn, tune, test = v2.split_people(f"p{i}" for i in range(20))
+    assert learn and tune and test and len(learn | tune | test) == len(learn) + len(tune) + len(test) == 20
+
+    # Padding must not change the answer, or phrases would read differently in every batch.
+    model = v2.PhraseReader(5, config).eval()
+    x = torch.randn(1, 41, 118, 3)
+    with torch.no_grad():
+        alone, _ = model(x, torch.ones(1, 41))
+        padded, steps = model(torch.cat([x, torch.zeros(1, 20, 118, 3)], 1), torch.cat([torch.ones(1, 41), torch.zeros(1, 20)], 1))
+    assert steps.sum() == alone.shape[1] == 21 and torch.allclose(alone, padded[:, :21], atol=1e-3), "padding changes the answer"
+
+    root, run = tmp / "asl-fingerspelling", tmp / "runs" / "v2"
+    table = pd.read_csv(root / "train.csv")
+    table.assign(participant_id=table["participant_id"] + 3).to_csv(root / "supplemental_metadata.csv", index=False)
+    fake_contributions(tmp / "approved_export.jsonl")
+    common = ["--out", str(run), "--epochs", "1", "--batch", "8", "--smoke-test"]
+    v2.main(["ctc", "--kaggle-dir", str(root), *common])
+    v2.main(["letters", "--exports", str(tmp / "approved_export.jsonl"), "--encoder", str(run / "ctc.pt"), *common])
+    for name in ("ctc", "letters"):
+        assert json.loads((run / f"{name}.json").read_text())["trainingData"] == "synthetic-smoke-test"
+    data_prep.main(["letters", "--smoke-test", "--takes", str(tmp / "approved_export.jsonl"), "--out", str(tmp / "contributed.npz")])
+    assert load_dataset(tmp / "contributed.npz").labels == ["A", "_"], "version 1 must leave out moving letters"
 
 
 def check_pieces() -> None:
@@ -217,6 +271,9 @@ def main() -> None:
                 assert "synthetic" in str(refusal)
             else:
                 raise AssertionError("a synthetic model was installed in the app")
+
+        step("Fingerspelling v2: phrases, then letters from contributed clips")
+        check_v2(tmp)
 
         step("KSL fine-tuning")
         run = tmp / "runs" / "words"

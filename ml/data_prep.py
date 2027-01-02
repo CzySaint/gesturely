@@ -185,16 +185,27 @@ def prepare_letters(args) -> Dataset:
     return build(rows, args, stage="letters", subset=None, skipped=Counter(), label_source=source)
 
 
+def _takes_in(path: Path):
+    """A /record export holds all takes in one JSON object, a /review export has one take per line."""
+    if path.suffix == ".jsonl":
+        with path.open() as lines:
+            yield from (json.loads(line) for line in lines if line.strip())
+    else:
+        data = json.loads(path.read_text())
+        yield from data.get("takes", [data])
+
+
 def read_takes(args, tracker: str):
     """Yields (take, normalized frames) for each consented real recording."""
     allowed = ("mediapipe-live", "test-fixture") if args.smoke_test else ("mediapipe-live",)
     for path in args.takes:
-        data = json.loads(Path(path).read_text())
-        for take in data.get("takes", [data]):
+        for take in _takes_in(Path(path)):
             if take.get("normalizerVersion") in RECOMPUTED_VERSIONS:
                 take = {**take, "normalizerVersion": CONFIG["normalizerVersion"]}
             check_take(take, allowed, require_consent=not args.smoke_test)
-            if take["language"] == args.language and take.get("tracker") == tracker:
+            # Clips from /contribute are tracked with the whole body, so they also hold what letters need.
+            usable = {tracker, "words"} if len(take["label"]) == 1 else {tracker}
+            if take["language"] == args.language and take.get("tracker") in usable:
                 yield take, [normalize_frame(f, use_z=args.use_z, subset=args.subset) for f in take["frames"]]
 
 
@@ -253,7 +264,7 @@ def parser() -> argparse.ArgumentParser:
     fetch.add_argument("name", choices=["asl-signs", "asl-fingerspelling"])
     for stage in ("words", "letters"):
         p = commands.add_parser(stage)
-        p.add_argument("--takes", nargs="*", default=[], help="/record export files")
+        p.add_argument("--takes", nargs="*", default=[], help="exports from /record (.json) or /review (.jsonl)")
         p.add_argument("--language", choices=CONFIG["supportedLanguages"], default="asl")
         p.add_argument("--use-z", action=argparse.BooleanOptionalAction, default=None, help="ablation")
         p.add_argument("--subset", choices=list(CONFIG["stageB"]["subsets"]), default=None)
