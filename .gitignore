@@ -61,3 +61,6 @@ gesturely-models.zip
 *.webm
 .venv/
 kaggle.json
+
+# local test copy of the contribution portal
+/.portal-local/

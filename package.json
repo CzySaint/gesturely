@@ -11,25 +11,32 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "parity": "python3 ml/parity_test.py"
+    "parity": "python3 ml/parity_test.py",
+    "portal:setup": "node --env-file=.env.local scripts/portal-setup.mjs",
+    "portal:check": "node --env-file=.env.local scripts/portal-setup.mjs --check"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",
     "@mediapipe/tasks-vision": "^1.4.0",
     "@xyflow/react": "^12.6.0",
+    "aws4fetch": "^1.0.20",
+    "better-auth": "^1.7.32",
     "idb": "^8.0.4",
     "lucide-react": "^0.511.0",
     "next": "^15.3.3",
     "onnxruntime-web": "^1.31.1",
+    "pg": "^8.23.1",
     "qrcode.react": "^4.2.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
     "@eslint/eslintrc": "^3.3.1",
     "@tailwindcss/postcss": "^4.1.7",
     "@types/node": "^22.15.21",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.1.6",
     "@types/react-dom": "^19.1.5",
     "eslint": "^9.27.0",
