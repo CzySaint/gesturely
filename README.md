@@ -5,9 +5,10 @@ conversation between Deaf children, parents and friends. A Kenyan Sign Language 
 planned with fluent KSL signers. Today the app knows no KSL by itself; it can only match KSL signs
 you teach it in your own browser.
 
-**Status:** tracking, recording, Teach a Sign, sentence building, speech and replies work. No
-recognition model has been trained yet, so the app shows "Model weights not loaded" instead of
-guessing letters. Accuracy figures appear only once `ml/` has produced real ones.
+**Status:** tracking, recording, Teach a Sign, sentence building, speech and replies work. Models for
+single ASL signs and for letters have been trained. Their measured scores are in `config/metrics.json`,
+and letters stay off by default because they make too many mistakes. The weights are not in this
+repository: without them the app shows "Model weights not loaded" instead of guessing.
 
 ## Run it
 
@@ -106,6 +107,13 @@ npm run build
 ```
 
 Measure a phone or laptop with the benchmark on `/workspace`, then save the copied result with `node scripts/benchmark_report.mjs add result.json`.
+
+## Team & Acknowledgements
+
+Gesturely was made by **Alexander, Cia, Glen and Millicent** for the **CMI Hackathon**. Enquiries:
+[alexanderwilliam6970@gmail.com](mailto:alexanderwilliam6970@gmail.com)
+
+It builds on the datasets and open-source tools listed below. Thank you to the people who signed for them.
 
 ## Data and licenses
 

@@ -48,7 +48,7 @@ What keeps it private and free:
 ## 2. Neon Postgres
 
 1. Create a project at neon.tech. Choose a region close to your Vercel functions. None of the regions is in Kenya.
-2. Press **Connect**, turn **Connection pooling** on, and copy the address. It contains `-pooler` and a password.
+2. Press **Connect**, turn **Connection pooling** on, and copy the address. It contains `-pooler` and a password. Put it in quotes in `.env.local`, because it holds `&` and `?`.
 
 ## 3. Reviewer sign-in
 
@@ -66,8 +66,8 @@ Put these in `.env.local`, and in Vercel under **Settings, Environment Variables
 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | The API token |
 | `BETTER_AUTH_SECRET` | `openssl rand -base64 32` |
 | `REVIEWER_EMAILS` | Your email. Separate several with commas |
-| `NEXT_PUBLIC_CONTRIBUTE_ENTITY` | The person or organization responsible, as shown in the notice |
-| `NEXT_PUBLIC_CONTRIBUTE_EMAIL` | Where contributors can write to |
+| `NEXT_PUBLIC_CONTRIBUTE_ENTITY` | Who is responsible, as shown in the notice, such as `Gesturely Team (CMI Hackathon)` |
+| `NEXT_PUBLIC_CONTRIBUTE_EMAIL` | Optional. Where contributors can write to. Default: `alexanderwilliam6970@gmail.com` |
 | `BETTER_AUTH_URL` | The site's address. Needed unless it is the production address of Vercel |
 | `CRON_SECRET` | `openssl rand -hex 24`. Vercel uses it for the daily clean-up in `vercel.json` |
 | `CONTRIBUTE_INVITE_CODES` | Optional. Codes you hand out. Recommended for the first weeks |
@@ -113,7 +113,7 @@ Withdrawing deletes the files, erases the optional details, ends the session and
 These points come from reading Kenya's [Data Protection Act, 2019](https://kenyalaw.org/akn/ke/act/2019/24). They are questions for a lawyer, not legal advice.
 
 - [ ] **Lawyer review.** A lawyer who knows Kenyan data protection law has read `lib/contribute/terms.ts`, and the draft banner was changed only after that.
-- [ ] **Responsible person.** `NEXT_PUBLIC_CONTRIBUTE_ENTITY` and `NEXT_PUBLIC_CONTRIBUTE_EMAIL` are real, and someone reads that mailbox (s. 29).
+- [ ] **Responsible person.** `NEXT_PUBLIC_CONTRIBUTE_ENTITY` names a real person or registered organization. A team name alone may not be enough, so ask. Someone reads the enquiries mailbox (s. 29).
 - [ ] **Registration.** Ask whether you must register with the Office of the Data Protection Commissioner (ODPC). Small organizations can be exempt, but not for every purpose.
 - [ ] **Impact assessment.** Video and points of faces and hands may count as biometric, and so sensitive, personal data. Ask whether s. 31 requires a data protection impact assessment before you start, and whether the Commissioner must be consulted.
 - [ ] **Data outside Kenya.** Sections 48 and 49 ask for more than consent: also proof of proper safeguards. Collect the data processing agreements of Cloudflare, Neon and Vercel, and ask what the Commissioner needs to see.

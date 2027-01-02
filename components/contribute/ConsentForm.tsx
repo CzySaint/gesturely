@@ -67,7 +67,7 @@ export function ConsentForm({ inviteRequired, onAgreed }: { inviteRequired: bool
         <Notice kind="caution" title="Draft notice, not checked by a lawyer">
           <p>
             Gesturely is a prototype.{" "}
-            {termsComplete() ? "A lawyer still has to review this text." : "The parts in [brackets] must be filled in before anyone outside the team is asked to contribute."}
+            {termsComplete() ? "A lawyer still has to review this text." : "The part in [brackets] must be filled in before anyone outside the team is asked to contribute."}
           </p>
         </Notice>
         {TERMS.map(({ title, lines }) => (

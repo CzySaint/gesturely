@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
+import { Team } from "@/components/Credits";
 import { HOME } from "@/components/home";
 import { HomeIntro } from "@/components/HomeIntro";
 import { OnlineBadge } from "@/components/OnlineBadge";
@@ -160,6 +161,7 @@ export default function HomePage() {
               No sessions have taken place, and no fluent signer has reviewed the sign list.
             </p>
           </Section>
+          <Team />
         </div>
 
         <Section title="Datasets and licenses" className="lg:col-span-2">

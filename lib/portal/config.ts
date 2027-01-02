@@ -4,7 +4,7 @@ import "server-only";
 export const CLOUD_KEYS = [
   "DATABASE_URL", "R2_ACCOUNT_ID", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "BETTER_AUTH_SECRET", "REVIEWER_EMAILS",
   // The notice must say who is responsible before anyone outside the team can agree to it.
-  "NEXT_PUBLIC_CONTRIBUTE_ENTITY", "NEXT_PUBLIC_CONTRIBUTE_EMAIL",
+  "NEXT_PUBLIC_CONTRIBUTE_ENTITY",
 ] as const;
 type Env = Record<string, string | undefined>;
 

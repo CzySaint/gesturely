@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { FONTS } from "./fonts";
+import { Footer } from "@/components/Credits";
 import { OfflineBanner } from "@/components/OfflineBanner";
 import { ServiceWorker } from "@/components/ServiceWorker";
 import { TopNav } from "@/components/TopNav";
@@ -32,6 +33,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <TopNav />
         <OfflineBanner />
         <div id="main" className="flex min-h-0 flex-1 flex-col">{children}</div>
+        <Footer />
       </body>
     </html>
   );

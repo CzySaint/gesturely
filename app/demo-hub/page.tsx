@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
+import { Team } from "@/components/Credits";
 import { DEMO } from "@/components/demo";
 import { HEADERS } from "@/components/headers";
 import { DeviceCheck } from "@/components/DeviceCheck";
@@ -93,6 +94,7 @@ export default function DemoHubPage() {
             </ol>
           </Section>
           <DeviceCheck stage="letters" title="Check this device" />
+          <Team />
         </div>
       </div>
     </main>

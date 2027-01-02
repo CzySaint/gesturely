@@ -1,15 +1,16 @@
+import { ENQUIRIES, EVENT, teamNames } from "../team";
 import type { ConsentKey } from "./contract";
 
 /**
  * The notice people read before they contribute. Change TERMS_VERSION with every change of wording.
  * Not yet checked by a lawyer: see "Before you open it to the public" in docs/STORAGE_SETUP.md.
  */
-export const TERMS_VERSION = "2027-01-02.draft-1";
+export const TERMS_VERSION = "2027-01-02.draft-2";
 
-/** Shown as bracketed placeholders until the two addresses are set. */
+/** Shown as a bracketed placeholder until it is set. */
 export const CONTROLLER = process.env.NEXT_PUBLIC_CONTRIBUTE_ENTITY || "[NAME OF THE RESPONSIBLE PERSON OR ORGANIZATION]";
-export const CONTACT = process.env.NEXT_PUBLIC_CONTRIBUTE_EMAIL || "[CONTACT EMAIL]";
-export const termsComplete = () => !CONTROLLER.startsWith("[") && !CONTACT.startsWith("[");
+export const CONTACT = ENQUIRIES;
+export const termsComplete = () => !CONTROLLER.startsWith("[");
 
 export interface TermsSection {
   title: string;
@@ -20,7 +21,7 @@ export const TERMS: TermsSection[] = [
   {
     title: "Who is asking",
     lines: [
-      `Gesturely is a student and community prototype for sign language accessibility. It is not a finished product. ${CONTROLLER} is responsible for your data. Contact: ${CONTACT}.`,
+      `Gesturely is a student and community prototype for sign language accessibility, made by ${teamNames} for the ${EVENT}. It is not a finished product. ${CONTROLLER} is responsible for your data. Contact: ${CONTACT}.`,
       "Taking part is voluntary and unpaid. If you say no, nothing else in Gesturely changes for you.",
     ],
   },
